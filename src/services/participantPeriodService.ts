@@ -324,7 +324,7 @@ const INITIAL_PERIODS: CompetitionPeriod[] = [
     description: 'Olimpiade Gontor Sains & Matematika Tingkat Seluruh Kampus 2026',
     status: 'active',
     start_date: '2026-01-10',
-    end_date: '2026-11-20',
+    end_date: '2026-12-05',
     is_published: true,
     publish_finalists: true,
     publish_champions: true,

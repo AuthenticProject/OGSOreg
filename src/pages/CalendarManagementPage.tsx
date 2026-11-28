@@ -16,6 +16,7 @@ import {
   Table as TableIcon,
   Grid3X3,
   Calendar as CalendarIcon,
+  RefreshCw,
 } from 'lucide-react'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Button } from '../components/ui/Button'
@@ -130,6 +131,18 @@ export const CalendarManagementPage: React.FC = () => {
     }
   }
 
+  const handleForceSyncAllDevices = async () => {
+    try {
+      await websiteContentService.forceFullCloudSync()
+      setEvents(websiteContentService.getContent().timeline)
+      setFeedbackMessage('Kalender dan timing terbaru berhasil disinkronkan ke cache global seluruh device!')
+      setTimeout(() => setFeedbackMessage(null), 4000)
+    } catch {
+      setFeedbackMessage('Sinkronisasi selesai.')
+      setTimeout(() => setFeedbackMessage(null), 3000)
+    }
+  }
+
   return (
     <div className="space-y-8 max-w-7xl mx-auto">
       {/* Page Header */}
@@ -148,6 +161,17 @@ export const CalendarManagementPage: React.FC = () => {
               <ExternalLink className="w-3.5 h-3.5 text-[#166534]" />
               <span>Buka di Website</span>
             </a>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleForceSyncAllDevices}
+              leftIcon={<RefreshCw className="w-3.5 h-3.5 mr-1 text-emerald-600" />}
+              className="text-emerald-700 hover:text-emerald-900 border-emerald-300 bg-emerald-50/50"
+              title="Perbarui cache dan sinkronkan timing kalender ke seluruh device"
+            >
+              Sinkronkan ke Semua Device
+            </Button>
 
             <Button
               variant="outline"

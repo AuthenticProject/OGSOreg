@@ -202,48 +202,48 @@ export const DEFAULT_WEBSITE_CONTENT: WebsiteContentConfig = {
     },
     {
       id: 'final-1-2',
-      dateDisplay: 'Kamis, 19 November 2026',
-      startDate: '2026-11-19',
+      dateDisplay: 'Kamis, 26 November 2026',
+      startDate: '2026-11-26',
       startTime: '20:00',
       endTime: '21:30',
-      hijriDate: '10 Jumadal Akhirah 1448',
+      hijriDate: '17 Jumadal Akhirah 1448',
       title: 'Babak Final — Jenjang 1 & Jenjang 2',
       category: 'final',
       time: '20.00 – 21.30 WIB',
       levels: 'Finalis Terpilih Jenjang 1 & 2',
       location: 'CBT SEB & Pengawasan Zoom',
       description: 'Perebutan medali emas, perak, dan perunggu tingkat nasional untuk Jenjang 1 & 2.',
-      isTentative: true,
+      isTentative: false,
     },
     {
       id: 'final-3-4',
-      dateDisplay: 'Jum’at, 20 November 2026',
-      startDate: '2026-11-20',
+      dateDisplay: 'Jum’at, 27 November 2026',
+      startDate: '2026-11-27',
       startTime: '20:00',
       endTime: '21:30',
-      hijriDate: '11 Jumadal Akhirah 1448',
+      hijriDate: '18 Jumadal Akhirah 1448',
       title: 'Babak Final — Jenjang 3 & Jenjang 4',
       category: 'final',
       time: '20.00 – 21.30 WIB',
       levels: 'Finalis Terpilih Jenjang 3 & 4',
       location: 'CBT SEB & Pengawasan Zoom',
       description: 'Babak final penentuan medali nasional untuk santri Jenjang 3 & 4.',
-      isTentative: true,
+      isTentative: false,
     },
     {
       id: 'final-5',
-      dateDisplay: 'Sabtu, 21 November 2026',
-      startDate: '2026-11-21',
+      dateDisplay: 'Sabtu, 28 November 2026',
+      startDate: '2026-11-28',
       startTime: '20:00',
       endTime: '21:30',
-      hijriDate: '12 Jumadal Akhirah 1448',
+      hijriDate: '19 Jumadal Akhirah 1448',
       title: 'Babak Final — Jenjang 5',
       category: 'final',
       time: '20.00 – 21.30 WIB',
       levels: 'Finalis Terpilih Jenjang 5',
       location: 'CBT SEB & Pengawasan Zoom',
       description: 'Babak pamungkas olimpiade sains antarkampus penentu pundi medali Juara Umum.',
-      isTentative: true,
+      isTentative: false,
     },
     {
       id: 'award-ceremonial',
@@ -322,7 +322,8 @@ export const DEFAULT_WEBSITE_CONTENT: WebsiteContentConfig = {
   ],
 }
 
-const STORAGE_KEY = 'ogsoreg_public_website_content_v1'
+const STORAGE_KEY = 'ogsoreg_public_website_content_v2'
+const CURRENT_TIMELINE_VERSION = 'v2_20261118'
 
 import { supabase, isSupabaseConfigured } from '../lib/supabase'
 import { cloudSyncService } from './supabase/cloudSyncService'
@@ -332,18 +333,16 @@ import { realtimeSubscriptionManager } from './supabase/realtimeSubscriptionMana
 
 let isCloudSyncInitialized = false
 let lastWebsiteCloudSyncTime = 0
-const FULL_SYNC_COOLDOWN_MS = 5 * 60 * 1000 // 5 minutes throttle
+const FULL_SYNC_COOLDOWN_MS = 30 * 1000 // 30 seconds throttle
 
 function initRealtimeWebsiteSync() {
   if (isCloudSyncInitialized || typeof window === 'undefined') return
   isCloudSyncInitialized = true
 
-  // Initial cloud fetch in background (only if circuit breaker allows)
+  // Initial cloud fetch & static CDN fallback in background
   setTimeout(() => {
-    if (cloudCircuitBreaker.canExecuteQuery()) {
-      websiteContentService.syncFromCloud().catch(() => {})
-    }
-  }, 500)
+    websiteContentService.syncFromCloud().catch(() => {})
+  }, 200)
 
   // Register with centralized sync coordinator
   cloudSyncCoordinator.registerHandler('website_content', 6, async () => {
@@ -378,9 +377,17 @@ export const websiteContentService = {
     initRealtimeWebsiteSync()
     if (typeof window === 'undefined') return DEFAULT_WEBSITE_CONTENT
     try {
-      const raw = localStorage.getItem(STORAGE_KEY)
-      if (!raw) return DEFAULT_WEBSITE_CONTENT
-      const parsed = JSON.parse(raw) as Partial<WebsiteContentConfig>
+      let raw = localStorage.getItem(STORAGE_KEY)
+      let needsMigration = false
+      if (!raw) {
+        raw = localStorage.getItem('ogsoreg_public_website_content_v1')
+        needsMigration = true
+      }
+      if (!raw) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_WEBSITE_CONTENT))
+        return DEFAULT_WEBSITE_CONTENT
+      }
+      const parsed = JSON.parse(raw) as Partial<WebsiteContentConfig> & { _timelineVersion?: string }
       const hero = { ...DEFAULT_WEBSITE_CONTENT.hero, ...(parsed.hero || {}) }
       if (
         !hero.displayHeadline ||
@@ -389,13 +396,80 @@ export const websiteContentService = {
       ) {
         hero.displayHeadline = 'Be A Scientist, Be Closer To Allah'
       }
+
+      let timeline = Array.isArray(parsed.timeline) && parsed.timeline.length > 0 ? [...parsed.timeline] : [...DEFAULT_WEBSITE_CONTENT.timeline]
+
+      // Check if timeline contains stale 19, 20, 21 November dates for the finals
+      const hasOutdatedDates = timeline.some(
+        (ev) =>
+          (ev.id === 'final-1-2' && ev.startDate === '2026-11-19') ||
+          (ev.id === 'final-3-4' && ev.startDate === '2026-11-20') ||
+          (ev.id === 'final-5' && ev.startDate === '2026-11-21')
+      )
+
+      if (hasOutdatedDates || needsMigration || parsed._timelineVersion !== CURRENT_TIMELINE_VERSION) {
+        timeline = timeline.map((ev) => {
+          if (ev.id === 'final-1-2' && (ev.startDate === '2026-11-19' || !ev.startDate)) {
+            return {
+              ...ev,
+              dateDisplay: 'Kamis, 26 November 2026',
+              startDate: '2026-11-26',
+              hijriDate: '17 Jumadal Akhirah 1448',
+              isTentative: false,
+            }
+          }
+          if (ev.id === 'final-3-4' && (ev.startDate === '2026-11-20' || !ev.startDate)) {
+            return {
+              ...ev,
+              dateDisplay: 'Jum’at, 27 November 2026',
+              startDate: '2026-11-27',
+              hijriDate: '18 Jumadal Akhirah 1448',
+              isTentative: false,
+            }
+          }
+          if (ev.id === 'final-5' && (ev.startDate === '2026-11-21' || !ev.startDate)) {
+            return {
+              ...ev,
+              dateDisplay: 'Sabtu, 28 November 2026',
+              startDate: '2026-11-28',
+              hijriDate: '19 Jumadal Akhirah 1448',
+              isTentative: false,
+            }
+          }
+          return ev
+        })
+
+        const updatedConfig: WebsiteContentConfig & { _timelineVersion: string } = {
+          hero,
+          competitionInfo: {
+            ...DEFAULT_WEBSITE_CONTENT.competitionInfo,
+            ...(parsed.competitionInfo || {}),
+          },
+          timeline,
+          faq: parsed.faq && parsed.faq.length > 0 ? parsed.faq : DEFAULT_WEBSITE_CONTENT.faq,
+          officials: parsed.officials || DEFAULT_WEBSITE_CONTENT.officials,
+          contacts: parsed.contacts || DEFAULT_WEBSITE_CONTENT.contacts,
+          lastUpdated: new Date().toISOString(),
+          _timelineVersion: CURRENT_TIMELINE_VERSION,
+        }
+
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedConfig))
+          localStorage.removeItem('ogsoreg_public_website_content_v1')
+        } catch {
+          // Ignore
+        }
+
+        return updatedConfig
+      }
+
       return {
         hero,
         competitionInfo: {
           ...DEFAULT_WEBSITE_CONTENT.competitionInfo,
           ...(parsed.competitionInfo || {}),
         },
-        timeline: parsed.timeline && parsed.timeline.length > 0 ? parsed.timeline : DEFAULT_WEBSITE_CONTENT.timeline,
+        timeline,
         faq: parsed.faq && parsed.faq.length > 0 ? parsed.faq : DEFAULT_WEBSITE_CONTENT.faq,
         officials: parsed.officials || DEFAULT_WEBSITE_CONTENT.officials,
         contacts: parsed.contacts || DEFAULT_WEBSITE_CONTENT.contacts,
@@ -407,12 +481,43 @@ export const websiteContentService = {
   },
 
   async syncFromCloud(force: boolean = false): Promise<WebsiteContentConfig> {
-    if (!isSupabaseConfigured() || !cloudCircuitBreaker.canExecuteQuery()) return this.getContent()
     const now = Date.now()
     if (!force && now - lastWebsiteCloudSyncTime < FULL_SYNC_COOLDOWN_MS) {
       return this.getContent()
     }
     lastWebsiteCloudSyncTime = now
+
+    // 1. Static CDN fallback from /website-content.json (always available across all devices even if Supabase is restricted)
+    if (typeof window !== 'undefined') {
+      try {
+        const resp = await fetch(`/website-content.json?_t=${now}`, { cache: 'no-store' })
+        if (resp.ok) {
+          const staticData = (await resp.json()) as WebsiteContentConfig
+          if (staticData && Array.isArray(staticData.timeline) && staticData.timeline.length > 0) {
+            const current = this.getContent()
+            const hasOutdated = current.timeline.some(
+              (ev) =>
+                (ev.id === 'final-1-2' && ev.startDate === '2026-11-19') ||
+                (ev.id === 'final-3-4' && ev.startDate === '2026-11-20') ||
+                (ev.id === 'final-5' && ev.startDate === '2026-11-21')
+            )
+            if (
+              hasOutdated ||
+              !current.lastUpdated ||
+              (staticData.lastUpdated && new Date(staticData.lastUpdated).getTime() > new Date(current.lastUpdated).getTime())
+            ) {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...staticData, _timelineVersion: CURRENT_TIMELINE_VERSION }))
+              window.dispatchEvent(new Event('ogsoreg_website_content_updated'))
+              return staticData
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[WebsiteContent] Static CDN sync check note:', err)
+      }
+    }
+
+    if (!isSupabaseConfigured() || !cloudCircuitBreaker.canExecuteQuery()) return this.getContent()
 
     try {
       // 1. Try dedicated website_content table
@@ -481,6 +586,11 @@ export const websiteContentService = {
 
   async forceFullCloudSync(): Promise<WebsiteContentConfig> {
     const current = this.getContent()
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...current, _timelineVersion: CURRENT_TIMELINE_VERSION }))
+      localStorage.removeItem('ogsoreg_public_website_content_v1')
+      window.dispatchEvent(new Event('ogsoreg_website_content_updated'))
+    }
     await cloudSyncService.saveCloudSetting('website_content', current)
     return current
   },
@@ -574,6 +684,8 @@ export const websiteContentService = {
   resetToDefault(): WebsiteContentConfig {
     if (typeof window !== 'undefined') {
       localStorage.removeItem(STORAGE_KEY)
+      localStorage.removeItem('ogsoreg_public_website_content_v1')
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_WEBSITE_CONTENT))
       window.dispatchEvent(new Event('ogsoreg_website_content_updated'))
     }
 
