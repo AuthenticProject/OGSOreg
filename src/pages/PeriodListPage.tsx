@@ -13,6 +13,8 @@ import {
   X,
   Sparkles,
   RefreshCw,
+  Lock,
+  Unlock,
 } from 'lucide-react'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Button } from '../components/ui/Button'
@@ -212,7 +214,7 @@ export const PeriodListPage: React.FC = () => {
                     {p.description}
                   </p>
 
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     {p.year <= 2025 ? (
                       <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
                         Format: Tanpa Jenjang (5 Lomba)
@@ -222,6 +224,25 @@ export const PeriodListPage: React.FC = () => {
                         Format: 5 Jenjang (Kelas 1 - 5)
                       </span>
                     )}
+                    <span
+                      className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                        p.winner_reveal_status === 'UNLOCKED'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                          : 'bg-slate-100 text-slate-700 border-slate-300'
+                      }`}
+                    >
+                      {p.winner_reveal_status === 'UNLOCKED' ? (
+                        <>
+                          <Unlock className="w-3 h-3 text-emerald-600" />
+                          <span>Pemenang: UNLOCKED</span>
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="w-3 h-3 text-slate-500" />
+                          <span>Pemenang: LOCKED</span>
+                        </>
+                      )}
+                    </span>
                   </div>
                 </div>
               </div>

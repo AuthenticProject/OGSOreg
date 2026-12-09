@@ -21,6 +21,11 @@ import {
   LayoutGrid,
   FileSpreadsheet,
   RefreshCw,
+  Lock,
+  Unlock,
+  History,
+  ShieldCheck,
+  UserCheck,
 } from 'lucide-react'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Button } from '../components/ui/Button'
@@ -28,23 +33,35 @@ import { SectionCard } from '../components/ui/SectionCard'
 import { EmptyState } from '../components/feedback/EmptyState'
 import { useAuth } from '../context/AuthContext'
 import { WinnerImportModal } from '../components/winners/WinnerImportModal'
+import { WinnerRevealBoard } from '../components/winners/WinnerRevealBoard'
 import {
   participantPeriodService,
   LEGACY_LOMBA_OPTIONS,
   AWARD_OPTIONS,
   getAwardRank,
   normalizeCategoryName,
+  isPeriodLegacyYear,
   type CompetitionPeriod,
   type PeriodWinner,
   type PeriodCertificate,
 } from '../services/participantPeriodService'
+import {
+  winnerPublicationService,
+  isChampionAward,
+  type WinnerPublicationAuditLog,
+} from '../services/winnerPublicationService'
+import { studentRepository, CANONICAL_INSTITUTION_ID } from '../services/studentRepository'
 import { KAMPUS_OPTIONS, type StudentKampus } from '../types/campus'
-import type { StudentJenjang } from '../types/student'
+import type { Student, StudentJenjang } from '../types/student'
 
 export const PeriodDetailPage: React.FC = () => {
   const { periodId } = useParams<{ periodId: string }>()
   const navigate = useNavigate()
-  const { isSuperAdmin, assignedCampus } = useAuth()
+  const { isSuperAdmin, assignedCampus, appProfile } = useAuth()
+
+  const canManageWinnerRecord = (w?: PeriodWinner | null) =>
+    isSuperAdmin || (Boolean(assignedCampus) && (!w || w.campus === assignedCampus))
+  const canAddWinner = isSuperAdmin || Boolean(assignedCampus)
 
   // Lazy initial state so data is ready on first render
   const [period, setPeriod] = useState<CompetitionPeriod | null>(() =>
@@ -84,8 +101,23 @@ export const PeriodDetailPage: React.FC = () => {
   const [isImportWinnerModalOpen, setIsImportWinnerModalOpen] = useState(false)
   const [editingWinner, setEditingWinner] = useState<PeriodWinner | null>(null)
   const [previewCert, setPreviewCert] = useState<PeriodCertificate | null>(null)
+  const [isPreviewWinnersOpen, setIsPreviewWinnersOpen] = useState(false)
 
-  // Winner Form
+  // Publication Control & Audit Log (Super Admin only for lock/unlock)
+  const [allPeriods, setAllPeriods] = useState<CompetitionPeriod[]>(() =>
+    participantPeriodService.getPeriods()
+  )
+  const [pubConfirmAction, setPubConfirmAction] = useState<'LOCK' | 'UNLOCK' | null>(null)
+  const [pubReason, setPubReason] = useState('')
+  const [isTogglingPub, setIsTogglingPub] = useState(false)
+  const [pubFeedback, setPubFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null)
+  const [auditLogs, setAuditLogs] = useState<WinnerPublicationAuditLog[]>([])
+  const [showAuditLogs, setShowAuditLogs] = useState(false)
+
+  // Winner Form + Participant Picker
+  const [winnerPeriodId, setWinnerPeriodId] = useState<string>(periodId || '')
+  const [participantSearch, setParticipantSearch] = useState('')
+  const [selectedStudentId, setSelectedStudentId] = useState<string>('')
   const [winnerName, setWinnerName] = useState('')
   const [winnerNisn, setWinnerNisn] = useState('')
   const [winnerCampus, setWinnerCampus] = useState(assignedCampus || 'Gontor 1')
@@ -99,6 +131,7 @@ export const PeriodDetailPage: React.FC = () => {
 
   const loadPeriodData = () => {
     if (!periodId) return
+    setAllPeriods(participantPeriodService.getPeriods())
     const p = participantPeriodService.getPeriodById(periodId)
     setPeriod(p)
 
@@ -110,6 +143,10 @@ export const PeriodDetailPage: React.FC = () => {
 
     const pCerts = participantPeriodService.getCertificates(periodId, 'participant')
     setParticipantCerts(pCerts)
+
+    if (isSuperAdmin) {
+      winnerPublicationService.getAuditLogs(periodId).then(setAuditLogs).catch(() => {})
+    }
   }
 
   useEffect(() => {
@@ -124,13 +161,82 @@ export const PeriodDetailPage: React.FC = () => {
     window.addEventListener('ogsoreg_winners_updated', handleUpdate)
     window.addEventListener('ogsoreg_periods_updated', handleUpdate)
     window.addEventListener('ogsoreg_certificates_updated', handleUpdate)
+    window.addEventListener('ogsoreg_winner_publication_updated', handleUpdate)
 
     return () => {
       window.removeEventListener('ogsoreg_winners_updated', handleUpdate)
       window.removeEventListener('ogsoreg_periods_updated', handleUpdate)
       window.removeEventListener('ogsoreg_certificates_updated', handleUpdate)
+      window.removeEventListener('ogsoreg_winner_publication_updated', handleUpdate)
     }
-  }, [periodId])
+  }, [periodId, isSuperAdmin])
+
+  const registeredParticipants = useMemo(() => {
+    const all = studentRepository.getRawStore(CANONICAL_INSTITUTION_ID)
+    const scoped = isSuperAdmin ? all : all.filter((s) => s.kampus === assignedCampus)
+    if (!participantSearch.trim()) return scoped.slice(0, 25)
+    const q = participantSearch.toLowerCase().trim()
+    return scoped
+      .filter(
+        (s) =>
+          s.full_name.toLowerCase().includes(q) ||
+          s.username.toLowerCase().includes(q) ||
+          (s.kampus && s.kampus.toLowerCase().includes(q))
+      )
+      .slice(0, 25)
+  }, [participantSearch, isSuperAdmin, assignedCampus, isAddWinnerModalOpen])
+
+  const handleSelectParticipant = (student: Student) => {
+    setSelectedStudentId(student.id)
+    setWinnerName(student.full_name)
+    setWinnerNisn(student.username || '')
+    if (isSuperAdmin && student.kampus) {
+      setWinnerCampus(student.kampus as StudentKampus)
+    }
+    if (!isLegacyPeriod && student.jenjang) {
+      setWinnerJenjang(student.jenjang)
+    }
+    const studentBidang =
+      (student.custom_fields?.bidang as string) ||
+      (student.custom_fields?.lomba as string) ||
+      ''
+    if (studentBidang) {
+      setWinnerCategory(studentBidang)
+    }
+  }
+
+  const handleConfirmPublicationToggle = async () => {
+    if (!period || !pubConfirmAction) return
+    setIsTogglingPub(true)
+    setPubFeedback(null)
+    const targetStatus = pubConfirmAction === 'UNLOCK' ? 'UNLOCKED' : 'LOCKED'
+    const res = await winnerPublicationService.setPeriodRevealStatus({
+      periodId: period.id,
+      newStatus: targetStatus,
+      actorProfile: appProfile,
+      reason: pubReason,
+    })
+    setIsTogglingPub(false)
+    setPubConfirmAction(null)
+    setPubReason('')
+
+    if (!res.success) {
+      setPubFeedback({
+        type: 'error',
+        msg: res.error || 'Gagal mengubah status publikasi pemenang.',
+      })
+      return
+    }
+
+    setPubFeedback({
+      type: 'success',
+      msg:
+        targetStatus === 'UNLOCKED'
+          ? `Pengumuman pemenang ${period.name} resmi DIBUKA (UNLOCKED) untuk publik.`
+          : `Pengumuman pemenang ${period.name} kembali DIKUNCI (LOCKED) dari publik.`,
+    })
+    loadPeriodData()
+  }
 
   const handleManualSync = async () => {
     setIsCloudSyncing(true)
@@ -300,18 +406,21 @@ export const PeriodDetailPage: React.FC = () => {
     return 'bg-slate-50 text-slate-700 border-slate-200'
   }
 
-  // Winner handlers (Restricted strictly to Super Admin)
+  // Winner handlers (Super Admin: all campuses; Campus Admin: own campus only)
   const handleOpenAddWinner = () => {
-    if (!isSuperAdmin) {
-      alert('Akses Ditolak: Hanya Super Admin yang berwenang menambah data pemenang.')
+    if (!canAddWinner) {
+      alert('Akses Ditolak: Anda tidak memiliki izin menambah data pemenang.')
       return
     }
     setEditingWinner(null)
+    setWinnerPeriodId(period?.id || periodId || '')
+    setParticipantSearch('')
+    setSelectedStudentId('')
     setWinnerName('')
     setWinnerNisn('')
     setWinnerCampus(assignedCampus || 'Gontor 1')
     setWinnerJenjang(isLegacyPeriod ? '' : 'Jenjang 1')
-    setWinnerAward('Juara 1')
+    setWinnerAward('Gold')
     setWinnerCategory(isLegacyPeriod ? 'IPA Shigor' : 'Matematika Terpadu')
     setWinnerScore(95)
     setWinnerFormError(null)
@@ -319,11 +428,14 @@ export const PeriodDetailPage: React.FC = () => {
   }
 
   const handleOpenEditWinner = (w: PeriodWinner) => {
-    if (!isSuperAdmin) {
-      alert('Akses Ditolak: Hanya Super Admin yang berwenang mengedit data pemenang.')
+    if (!canManageWinnerRecord(w)) {
+      alert('Akses Ditolak: Anda hanya dapat mengedit data pemenang dari kampus Anda sendiri.')
       return
     }
     setEditingWinner(w)
+    setWinnerPeriodId(w.period_id || period?.id || '')
+    setParticipantSearch('')
+    setSelectedStudentId('')
     setWinnerName(w.student_name)
     setWinnerNisn(w.nisn_username)
     setWinnerCampus(w.campus as StudentKampus)
@@ -335,9 +447,9 @@ export const PeriodDetailPage: React.FC = () => {
     setIsAddWinnerModalOpen(true)
   }
 
-  const handleDeleteWinner = (id: string, name: string) => {
-    if (!isSuperAdmin) {
-      alert('Akses Ditolak: Hanya Super Admin yang berwenang menghapus data pemenang.')
+  const handleDeleteWinner = (id: string, name: string, winnerObj?: PeriodWinner) => {
+    if (!canManageWinnerRecord(winnerObj)) {
+      alert('Akses Ditolak: Anda hanya dapat menghapus data pemenang dari kampus Anda sendiri.')
       return
     }
     if (window.confirm(`Hapus data pemenang '${name}'?`)) {
@@ -351,8 +463,13 @@ export const PeriodDetailPage: React.FC = () => {
   const handleSaveWinner = (e: React.FormEvent) => {
     e.preventDefault()
     if (!period) return
-    if (!isSuperAdmin) {
-      alert('Akses Ditolak: Hanya Super Admin yang berwenang menyimpan data pemenang.')
+    if (!canAddWinner) {
+      alert('Akses Ditolak: Anda tidak memiliki izin menyimpan data pemenang.')
+      return
+    }
+    const effectiveCampus = isSuperAdmin ? winnerCampus : (assignedCampus || winnerCampus)
+    if (!isSuperAdmin && effectiveCampus !== assignedCampus) {
+      setWinnerFormError('Admin Kampus hanya dapat menambahkan pemenang untuk kampusnya sendiri.')
       return
     }
     if (!winnerName.trim()) {
@@ -360,13 +477,14 @@ export const PeriodDetailPage: React.FC = () => {
       return
     }
 
+    const targetPeriodId = winnerPeriodId || period.id
     participantPeriodService.saveWinner({
       id: editingWinner ? editingWinner.id : undefined,
-      period_id: period.id,
+      period_id: targetPeriodId,
       student_name: winnerName.trim(),
       nisn_username: winnerNisn.trim() || winnerName.toLowerCase().replace(/\s+/g, ''),
-      campus: winnerCampus,
-      jenjang: isLegacyPeriod ? undefined : (winnerJenjang as StudentJenjang),
+      campus: effectiveCampus,
+      jenjang: isPeriodLegacyYear(targetPeriodId) ? undefined : (winnerJenjang as StudentJenjang),
       award: winnerAward,
       category: winnerCategory,
       score: winnerScore !== '' ? Number(winnerScore) : undefined,
@@ -458,29 +576,202 @@ export const PeriodDetailPage: React.FC = () => {
               {isCloudSyncing ? 'Menyinkronkan...' : 'Sinkronkan Cloud'}
             </Button>
             {isSuperAdmin && (
-              <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setIsImportWinnerModalOpen(true)}
-                  leftIcon={<FileSpreadsheet className="w-4 h-4 mr-1 text-emerald-700" />}
-                  className="bg-emerald-50/60 hover:bg-emerald-100/70 border-emerald-300 text-emerald-900 font-semibold"
-                >
-                  Impor Excel Juara
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={handleOpenAddWinner}
-                  leftIcon={<Plus className="w-4 h-4 mr-1" />}
-                >
-                  Tambah Data Juara
-                </Button>
-              </>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsImportWinnerModalOpen(true)}
+                leftIcon={<FileSpreadsheet className="w-4 h-4 mr-1 text-emerald-700" />}
+                className="bg-emerald-50/60 hover:bg-emerald-100/70 border-emerald-300 text-emerald-900 font-semibold"
+              >
+                Impor Excel Juara
+              </Button>
+            )}
+            {canAddWinner && (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleOpenAddWinner}
+                leftIcon={<Plus className="w-4 h-4 mr-1" />}
+              >
+                Tambah Data Juara
+              </Button>
             )}
           </div>
         }
       />
+
+      {/* ===================================================================== */}
+      {/* WINNER REVEAL PUBLICATION CONTROL & AUDIT LOG PANEL                   */}
+      {/* ===================================================================== */}
+      {(() => {
+        const revealStatus = period.winner_reveal_status === 'UNLOCKED' ? 'UNLOCKED' : 'LOCKED'
+        const isUnlocked = revealStatus === 'UNLOCKED'
+        const championCount = winners.filter((w) => isChampionAward(w.award)).length
+
+        return (
+          <div className="rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-[#0C241B] via-[#102C25] to-[#143D2B] text-white p-5 shadow-sm space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider border ${
+                      isUnlocked
+                        ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50'
+                        : 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                    }`}
+                  >
+                    {isUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                    <span>Status Publikasi: {revealStatus}</span>
+                  </span>
+
+                  <select
+                    value={period.id}
+                    onChange={(e) => navigate(`/participant/periode/${e.target.value}`)}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/20 text-xs font-semibold text-white focus:outline-none cursor-pointer"
+                    aria-label="Pilih Periode OGSO"
+                  >
+                    {allPeriods.map((p) => (
+                      <option key={p.id} value={p.id} className="text-slate-900">
+                        {p.name} ({p.winner_reveal_status === 'UNLOCKED' ? 'UNLOCKED' : 'LOCKED'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <h3 className="text-sm sm:text-base font-extrabold text-white">
+                  {isUnlocked
+                    ? `Pengumuman Pemenang ${period.name} Terbuka untuk Publik`
+                    : `Pemenang ${period.name} Tersembunyi (Privat)`}
+                </h3>
+                <p className="text-xs text-emerald-100/75 max-w-2xl">
+                  {isUnlocked
+                    ? `Sebanyak ${championCount} data pemenang saat ini tampil di dashboard publik. Super Admin dapat mengunci kembali kapan saja.`
+                    : `Nama pemenang (${championCount} entri) aman dan tidak dapat diakses publik. Menyimpan data pemenang tidak mempublikasikannya secara otomatis.`}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setIsPreviewWinnersOpen(true)}
+                  leftIcon={<Eye className="w-3.5 h-3.5 mr-1" />}
+                  className="bg-white/10 hover:bg-white/20 text-white border-white/25 text-xs font-semibold"
+                >
+                  Pratinjau Hasil
+                </Button>
+
+                {isSuperAdmin ? (
+                  <>
+                    {!isUnlocked ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPubReason('')
+                          setPubConfirmAction('UNLOCK')
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#C6A45B] to-[#DCC78F] hover:brightness-105 text-[#0C241B] text-xs font-black uppercase tracking-wider shadow-md transition-all cursor-pointer"
+                      >
+                        <Unlock className="w-3.5 h-3.5" />
+                        <span>UNLOCK ANNOUNCEMENT</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPubReason('')
+                          setPubConfirmAction('LOCK')
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black uppercase tracking-wider shadow-md transition-all cursor-pointer"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>LOCK ANNOUNCEMENT</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShowAuditLogs((v) => !v)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold text-emerald-100 cursor-pointer"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      <span>Audit Log ({auditLogs.length})</span>
+                    </button>
+                  </>
+                ) : (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-[11px] text-emerald-100/85 font-medium">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#DCC78F]" />
+                    <span>Publikasi dikontrol oleh SUPER_ADMIN</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {pubFeedback && (
+              <div
+                className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-between ${
+                  pubFeedback.type === 'success'
+                    ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-100'
+                    : 'bg-rose-500/25 border border-rose-400/40 text-rose-100'
+                }`}
+              >
+                <span>{pubFeedback.msg}</span>
+                <button
+                  type="button"
+                  onClick={() => setPubFeedback(null)}
+                  className="ml-2 opacity-80 hover:opacity-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {/* Super Admin Audit Log Drawer */}
+            {isSuperAdmin && showAuditLogs && (
+              <div className="pt-3 border-t border-white/15 space-y-2">
+                <div className="text-xs font-bold text-[#DCC78F] flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5" />
+                  <span>Riwayat Audit Publikasi Pemenang ({period.name})</span>
+                </div>
+                {auditLogs.length === 0 ? (
+                  <p className="text-[11px] text-emerald-100/60">
+                    Belum ada riwayat perubahan status publikasi untuk periode ini.
+                  </p>
+                ) : (
+                  <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                    {auditLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/25 border border-white/10 text-[11px]"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded font-black text-[10px] ${
+                              log.action === 'UNLOCK'
+                                ? 'bg-emerald-500/25 text-emerald-200'
+                                : 'bg-rose-500/25 text-rose-200'
+                            }`}
+                          >
+                            {log.action}
+                          </span>
+                          <span className="font-semibold text-white">{log.actor_username}</span>
+                          <span className="text-emerald-200/70">
+                            ({log.previous_status} &rarr; {log.new_status})
+                          </span>
+                          {log.reason && <span className="text-amber-200/80 italic">"{log.reason}"</span>}
+                        </div>
+                        <span className="text-emerald-200/60 font-mono">
+                          {new Date(log.created_at).toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )
+      })()}
 
       {syncStatusMsg && (
         <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-lg text-emerald-900 text-xs font-semibold flex items-center justify-between shadow-sm animate-fade-in">
@@ -738,7 +1029,7 @@ export const PeriodDetailPage: React.FC = () => {
                 title="Belum Ada Data Juara"
                 description="Belum ada data santri pemenang untuk kriteria filter ini atau belum ada data yang diinput."
                 action={
-                  isSuperAdmin && (
+                  canAddWinner && (
                     <Button
                       variant="primary"
                       size="sm"
@@ -812,7 +1103,7 @@ export const PeriodDetailPage: React.FC = () => {
                               {!isLegacyPeriod && <th className="py-2.5 px-3">Jenjang</th>}
                               <th className="py-2.5 px-3">Penghargaan / Juara</th>
                               <th className="py-2.5 px-3">Nilai</th>
-                              {isSuperAdmin && <th className="py-2.5 px-3 text-right">Aksi</th>}
+                              {canAddWinner && <th className="py-2.5 px-3 text-right">Aksi</th>}
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
@@ -856,22 +1147,28 @@ export const PeriodDetailPage: React.FC = () => {
                                   <td className="py-2.5 px-3 font-mono font-bold text-emerald-700">
                                     {w.score ?? '-'}
                                   </td>
-                                  {isSuperAdmin && (
+                                  {canAddWinner && (
                                     <td className="py-2.5 px-3 text-right space-x-1">
-                                      <button
-                                        onClick={() => handleOpenEditWinner(w)}
-                                        className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-                                        title="Edit Data Juara"
-                                      >
-                                        <Edit2 className="w-3.5 h-3.5" />
-                                      </button>
-                                      <button
-                                        onClick={() => handleDeleteWinner(w.id, w.student_name)}
-                                        className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                                        title="Hapus"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
+                                      {canManageWinnerRecord(w) ? (
+                                        <>
+                                          <button
+                                            onClick={() => handleOpenEditWinner(w)}
+                                            className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                                            title="Edit Data Juara"
+                                          >
+                                            <Edit2 className="w-3.5 h-3.5" />
+                                          </button>
+                                          <button
+                                            onClick={() => handleDeleteWinner(w.id, w.student_name, w)}
+                                            className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                                            title="Hapus"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <span className="text-[10px] text-slate-400 italic">Kampus lain</span>
+                                      )}
                                     </td>
                                   )}
                                 </tr>
@@ -908,7 +1205,7 @@ export const PeriodDetailPage: React.FC = () => {
                       <th className="py-3 px-3">Penghargaan / Juara</th>
                       <th className="py-3 px-3">Bidang Lomba</th>
                       <th className="py-3 px-3">Nilai</th>
-                      {isSuperAdmin && <th className="py-3 px-3 text-right">Aksi</th>}
+                      {canAddWinner && <th className="py-3 px-3 text-right">Aksi</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -963,22 +1260,28 @@ export const PeriodDetailPage: React.FC = () => {
                             </span>
                           </td>
                           <td className="py-3 px-3 font-mono font-bold text-emerald-700">{w.score ?? '-'}</td>
-                          {isSuperAdmin && (
+                          {canAddWinner && (
                             <td className="py-3 px-3 text-right space-x-1">
-                              <button
-                                onClick={() => handleOpenEditWinner(w)}
-                                className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-                                title="Edit Data Juara"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={() => handleDeleteWinner(w.id, w.student_name)}
-                                className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                                title="Hapus"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              {canManageWinnerRecord(w) ? (
+                                <>
+                                  <button
+                                    onClick={() => handleOpenEditWinner(w)}
+                                    className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                                    title="Edit Data Juara"
+                                  >
+                                    <Edit2 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    onClick={() => handleDeleteWinner(w.id, w.student_name, w)}
+                                    className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                                    title="Hapus"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              ) : (
+                                <span className="text-[10px] text-slate-400 italic">Kampus lain</span>
+                              )}
                             </td>
                           )}
                         </tr>
@@ -1250,11 +1553,11 @@ export const PeriodDetailPage: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL ADD / EDIT WINNER (Strictly Super Admin Only) */}
-      {isAddWinnerModalOpen && isSuperAdmin && (
+      {/* MODAL ADD / EDIT WINNER (Authorized Admins: Super Admin all campuses, Campus Admin own campus) */}
+      {isAddWinnerModalOpen && canAddWinner && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl max-w-md w-full border border-border shadow-2xl overflow-hidden flex flex-col">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-slate-50">
+          <div className="bg-white rounded-2xl max-w-lg w-full border border-border shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-slate-50 shrink-0">
               <div className="flex items-center gap-2">
                 <Trophy className="w-5 h-5 text-amber-600" />
                 <h3 className="text-sm font-bold text-slate-900">
@@ -1270,12 +1573,77 @@ export const PeriodDetailPage: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleSaveWinner} className="p-5 space-y-3.5 text-xs">
+            <form onSubmit={handleSaveWinner} className="p-5 space-y-3.5 text-xs overflow-y-auto">
               {winnerFormError && (
                 <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
                   {winnerFormError}
                 </div>
               )}
+
+              {/* Private Save Notice */}
+              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] flex items-center gap-2">
+                <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span>
+                  Data pemenang disimpan secara <strong>privat</strong> dan tidak dipublikasikan otomatis sebelum Super Admin menekan <strong>UNLOCK ANNOUNCEMENT</strong>.
+                </span>
+              </div>
+
+              {/* Select Period */}
+              <div className="space-y-1">
+                <label className="font-semibold text-slate-700">Periode OGSO</label>
+                <select
+                  value={winnerPeriodId || period.id}
+                  onChange={(e) => setWinnerPeriodId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-semibold text-slate-800"
+                >
+                  {allPeriods.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.winner_reveal_status === 'UNLOCKED' ? 'UNLOCKED' : 'LOCKED'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Select from Existing Registered Participants */}
+              <div className="space-y-1.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <label className="font-semibold text-slate-700 flex items-center justify-between">
+                  <span className="flex items-center gap-1.5">
+                    <UserCheck className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Pilih dari Data Peserta Terdaftar (Opsional)</span>
+                  </span>
+                  {selectedStudentId && (
+                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                      Terpilih
+                    </span>
+                  )}
+                </label>
+                <input
+                  type="text"
+                  value={participantSearch}
+                  onChange={(e) => setParticipantSearch(e.target.value)}
+                  placeholder="Ketik nama santri atau username untuk mencari peserta..."
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                />
+                {registeredParticipants.length > 0 && (
+                  <div className="max-h-28 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
+                    {registeredParticipants.map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => handleSelectParticipant(st)}
+                        className={`w-full text-left px-2.5 py-1.5 text-[11px] flex items-center justify-between hover:bg-emerald-50 transition-colors cursor-pointer ${
+                          selectedStudentId === st.id ? 'bg-emerald-50 font-bold text-emerald-900' : 'text-slate-700'
+                        }`}
+                      >
+                        <span className="truncate">{st.full_name}</span>
+                        <span className="text-[10px] text-slate-500 shrink-0 ml-2">
+                          {st.kampus} {st.jenjang ? `• ${st.jenjang}` : ''}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               <div className="space-y-1">
                 <label className="font-semibold text-slate-700">Nama Lengkap Santri</label>
@@ -1293,9 +1661,10 @@ export const PeriodDetailPage: React.FC = () => {
                 <div className="space-y-1">
                   <label className="font-semibold text-slate-700">Kampus Kontingen</label>
                   <select
-                    value={winnerCampus}
+                    value={isSuperAdmin ? winnerCampus : (assignedCampus || winnerCampus)}
+                    disabled={!isSuperAdmin}
                     onChange={(e) => setWinnerCampus(e.target.value as StudentKampus)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white disabled:bg-slate-100 disabled:text-slate-600"
                   >
                     {KAMPUS_OPTIONS.map((k) => (
                       <option key={k} value={k}>
@@ -1411,6 +1780,127 @@ export const PeriodDetailPage: React.FC = () => {
           </div>
         </div>
       )}
+      {/* MODAL PREVIEW UNPUBLISHED / PUBLISHED WINNERS */}
+      {isPreviewWinnersOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className="bg-[#0C241B] rounded-3xl max-w-5xl w-full border border-emerald-500/30 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-emerald-500/20 bg-[#081913] text-white shrink-0">
+              <div className="flex items-center gap-2.5">
+                <Eye className="w-5 h-5 text-[#DCC78F]" />
+                <div>
+                  <h3 className="text-sm font-bold">
+                    Pratinjau Pengumuman Pemenang — {period.name}
+                  </h3>
+                  <p className="text-[11px] text-emerald-200/70">
+                    Simulasi tampilan halaman publik setelah pengumuman dibuka (UNLOCKED)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPreviewWinnersOpen(false)}
+                className="p-1.5 rounded-lg text-emerald-200 hover:text-white hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 overflow-y-auto">
+              <WinnerRevealBoard
+                periodName={period.name}
+                periodYear={period.year}
+                revealStatus={period.winner_reveal_status === 'UNLOCKED' ? 'UNLOCKED' : 'LOCKED'}
+                winners={winners.filter((w) => isChampionAward(w.award))}
+                isPreview={true}
+                variant="dark"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CONFIRMATION DIALOG FOR SUPER_ADMIN LOCK / UNLOCK */}
+      {pubConfirmAction && isSuperAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl overflow-hidden">
+            <div
+              className={`px-5 py-4 border-b flex items-center gap-2.5 ${
+                pubConfirmAction === 'UNLOCK'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                  : 'bg-rose-50 border-rose-200 text-rose-950'
+              }`}
+            >
+              {pubConfirmAction === 'UNLOCK' ? (
+                <Unlock className="w-5 h-5 text-emerald-700" />
+              ) : (
+                <Lock className="w-5 h-5 text-rose-700" />
+              )}
+              <h3 className="text-sm font-extrabold">
+                {pubConfirmAction === 'UNLOCK'
+                  ? 'Konfirmasi Buka Pengumuman (UNLOCK)'
+                  : 'Konfirmasi Kunci Pengumuman (LOCK)'}
+              </h3>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs text-slate-700">
+              <p className="leading-relaxed">
+                {pubConfirmAction === 'UNLOCK' ? (
+                  <>
+                    Anda akan membuka pengumuman pemenang untuk periode <strong>{period.name}</strong> ({winners.filter((w) => isChampionAward(w.award)).length} pemenang). Semua nama pemenang akan langsung terlihat di dashboard publik.
+                  </>
+                ) : (
+                  <>
+                    Anda akan mengunci kembali pengumuman pemenang untuk periode <strong>{period.name}</strong>. Publik akan kembali melihat placeholder <em>"Pengumuman Pemenang Segera Hadir"</em>.
+                  </>
+                )}
+              </p>
+
+              <div className="space-y-1">
+                <label className="font-semibold text-slate-700">Catatan Audit (Opsional)</label>
+                <input
+                  type="text"
+                  value={pubReason}
+                  onChange={(e) => setPubReason(e.target.value)}
+                  placeholder={
+                    pubConfirmAction === 'UNLOCK'
+                      ? 'Contoh: Awarding Ceremony OGSO 2026 selesai'
+                      : 'Contoh: Revisi data pemenang oleh Dewan Juri'
+                  }
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isTogglingPub}
+                  onClick={() => setPubConfirmAction(null)}
+                >
+                  Batal
+                </Button>
+                <button
+                  type="button"
+                  disabled={isTogglingPub}
+                  onClick={handleConfirmPublicationToggle}
+                  className={`px-4 py-2 rounded-lg text-xs font-bold text-white shadow-sm cursor-pointer disabled:opacity-60 ${
+                    pubConfirmAction === 'UNLOCK'
+                      ? 'bg-emerald-700 hover:bg-emerald-800'
+                      : 'bg-rose-600 hover:bg-rose-700'
+                  }`}
+                >
+                  {isTogglingPub
+                    ? 'Memproses...'
+                    : pubConfirmAction === 'UNLOCK'
+                    ? 'Ya, UNLOCK Sekarang'
+                    : 'Ya, LOCK Sekarang'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal Import Excel Juara */}
       {period && (
         <WinnerImportModal

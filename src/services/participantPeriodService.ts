@@ -21,20 +21,25 @@ export const AWARD_OPTIONS = [
   'Juara 3',
   'Juara Harapan 1',
   'Juara Harapan 2',
+  'Gold',
+  'Silver',
+  'Bronze',
+  'Harapan 1',
+  'Harapan 2',
 ] as const
 
 export type AwardOption = (typeof AWARD_OPTIONS)[number]
 
 /**
  * Returns numerical rank order for sorting awards:
- * Juara 1 (1) -> Juara 2 (2) -> Juara 3 (3) -> Juara Harapan 1 (4) -> Juara Harapan 2 (5)
+ * Juara 1 / Gold (1) -> Juara 2 / Silver (2) -> Juara 3 / Bronze (3) -> Harapan 1 (4) -> Harapan 2 (5)
  */
 export const getAwardRank = (award?: unknown): number => {
   if (!award || typeof award !== 'string') return 999
   const trimmed = award.trim().toLowerCase()
-  if (trimmed === 'juara 1' || trimmed.startsWith('juara 1')) return 1
-  if (trimmed === 'juara 2' || trimmed.startsWith('juara 2')) return 2
-  if (trimmed === 'juara 3' || trimmed.startsWith('juara 3')) return 3
+  if (trimmed === 'juara 1' || trimmed.startsWith('juara 1') || trimmed === 'gold' || trimmed.includes('gold')) return 1
+  if (trimmed === 'juara 2' || trimmed.startsWith('juara 2') || trimmed === 'silver' || trimmed.includes('silver')) return 2
+  if (trimmed === 'juara 3' || trimmed.startsWith('juara 3') || trimmed === 'bronze' || trimmed.includes('bronze')) return 3
   if (trimmed.includes('harapan 1') || trimmed.includes('harapn 1')) return 4
   if (trimmed.includes('harapan 2') || trimmed.includes('harapn 2')) return 5
   if (trimmed.includes('emas')) return 1.1
@@ -79,6 +84,8 @@ export const normalizeCategoryName = (cat?: string): string => {
   return trimmed
 }
 
+export type WinnerRevealStatus = 'LOCKED' | 'UNLOCKED'
+
 export interface CompetitionPeriod {
   id: string
   name: string // e.g. "OGSO 2026", "OGSO 2025"
@@ -91,6 +98,11 @@ export interface CompetitionPeriod {
   is_published: boolean
   publish_finalists?: boolean
   publish_champions?: boolean
+  winner_reveal_status?: WinnerRevealStatus
+  winner_unlocked_at?: string | null
+  winner_unlocked_by?: string | null
+  winner_locked_at?: string | null
+  winner_locked_by?: string | null
   total_winners?: number
   total_participants?: number
   created_at: string
@@ -327,7 +339,8 @@ const INITIAL_PERIODS: CompetitionPeriod[] = [
     end_date: '2026-12-05',
     is_published: true,
     publish_finalists: true,
-    publish_champions: true,
+    publish_champions: false,
+    winner_reveal_status: 'LOCKED',
     total_winners: 0,
     total_participants: 0,
     created_at: '2026-01-01T00:00:00Z',
@@ -344,7 +357,8 @@ const INITIAL_PERIODS: CompetitionPeriod[] = [
     end_date: '2025-10-25',
     is_published: true,
     publish_finalists: true,
-    publish_champions: true,
+    publish_champions: false,
+    winner_reveal_status: 'LOCKED',
     total_winners: 15,
     total_participants: 120,
     created_at: '2025-01-01T00:00:00Z',
@@ -361,7 +375,8 @@ const INITIAL_PERIODS: CompetitionPeriod[] = [
     end_date: '2024-10-28',
     is_published: true,
     publish_finalists: true,
-    publish_champions: true,
+    publish_champions: false,
+    winner_reveal_status: 'LOCKED',
     total_winners: 12,
     total_participants: 98,
     created_at: '2024-01-01T00:00:00Z',
@@ -489,9 +504,6 @@ class ParticipantPeriodService {
       cloudSyncService.subscribeCloudSetting('competition_periods', () => {
         if (cloudCircuitBreaker.canExecuteQuery()) this.syncFromCloud().catch(() => { })
       })
-      cloudSyncService.subscribeCloudSetting('competition_winners', () => {
-        if (cloudCircuitBreaker.canExecuteQuery()) this.syncFromCloud().catch(() => { })
-      })
       cloudSyncService.subscribeCloudSetting('competition_certificates', () => {
         if (cloudCircuitBreaker.canExecuteQuery()) this.syncFromCloud().catch(() => { })
       })
@@ -580,10 +592,16 @@ class ParticipantPeriodService {
       const deletedWinnerSet = getDeletedWinnerIds()
 
       let cloudWinners: PeriodWinner[] | null = null
+      let isAuthenticatedSession = false
       if (isSupabaseConfigured()) {
         try {
+          const { data: sessionData } = await supabase.auth.getSession()
+          isAuthenticatedSession = Boolean(sessionData?.session?.user)
+        } catch { }
+
+        try {
           const { data: dbWinners, error } = await supabase.from('competition_winners').select('*')
-          if (!error && dbWinners && Array.isArray(dbWinners) && dbWinners.length > 0) {
+          if (!error && dbWinners && Array.isArray(dbWinners)) {
             cloudWinners = dbWinners.map((w: any) => {
               let extra: any = {}
               try {
@@ -607,16 +625,13 @@ class ParticipantPeriodService {
         } catch { }
       }
 
-      const appSettingsWinners = await cloudSyncService.getCloudSetting<PeriodWinner[] | null>('competition_winners', null)
-      if (appSettingsWinners && Array.isArray(appSettingsWinners) && appSettingsWinners.length > 0) {
-        if (!cloudWinners || cloudWinners.length === 0) {
-          cloudWinners = appSettingsWinners
-        } else {
-          const cwIds = new Set(cloudWinners.map((w) => w.id))
-          const missing = appSettingsWinners.filter((w) => !cwIds.has(w.id))
-          cloudWinners = [...cloudWinners, ...missing]
-        }
-      }
+      // Security: Never read competition_winners from public app_settings!
+      // If unauthenticated, purge any cached winners belonging to LOCKED periods.
+      const unlockedPeriodIds = new Set(
+        this.getPeriods()
+          .filter((p) => p.winner_reveal_status === 'UNLOCKED')
+          .map((p) => p.id)
+      )
 
       // Filter out deleted winners and clean up lingering records in cloud
       const lingeringWinnerIds: string[] = []
@@ -634,17 +649,26 @@ class ParticipantPeriodService {
       }
 
       const localWinners = this.getWinners().filter((w) => !deletedWinnerSet.has(w.id))
-      if (cloudWinners && Array.isArray(cloudWinners) && cloudWinners.length > 0) {
+      if (cloudWinners && Array.isArray(cloudWinners)) {
         const cloudIdSet = new Set(cloudWinners.map((w) => w.id))
-        const unuploaded = localWinners.filter((w) => !cloudIdSet.has(w.id) && !deletedWinnerSet.has(w.id))
-        const merged = [...cloudWinners, ...unuploaded].filter((w) => !deletedWinnerSet.has(w.id))
+        const unuploaded = isAuthenticatedSession
+          ? localWinners.filter((w) => !cloudIdSet.has(w.id) && !deletedWinnerSet.has(w.id))
+          : []
+        const mergedRaw = [...cloudWinners, ...unuploaded].filter((w) => !deletedWinnerSet.has(w.id))
+        const merged = isAuthenticatedSession
+          ? mergedRaw
+          : mergedRaw.filter((w) => unlockedPeriodIds.has(w.period_id))
         localStorage.setItem(WINNERS_STORAGE_KEY, JSON.stringify(merged))
         window.dispatchEvent(new CustomEvent('ogsoreg_winners_updated'))
-        if (unuploaded.length > 0) {
+        if (unuploaded.length > 0 && isAuthenticatedSession) {
           this.uploadWinnersToCloud(merged).catch(() => { })
         }
-      } else if (localWinners.length > 0) {
+      } else if (localWinners.length > 0 && isAuthenticatedSession) {
         this.uploadWinnersToCloud(localWinners).catch(() => { })
+      } else if (!isAuthenticatedSession) {
+        const safePublic = localWinners.filter((w) => unlockedPeriodIds.has(w.period_id))
+        localStorage.setItem(WINNERS_STORAGE_KEY, JSON.stringify(safePublic))
+        window.dispatchEvent(new CustomEvent('ogsoreg_winners_updated'))
       }
 
       // 3. Certificates Sync
@@ -684,8 +708,7 @@ class ParticipantPeriodService {
   async uploadWinnersToCloud(winners: PeriodWinner[]): Promise<void> {
     if (!isSupabaseConfigured() || !cloudCircuitBreaker.canExecuteQuery() || winners.length === 0) return
     try {
-      await cloudSyncService.saveCloudSetting('competition_winners', winners)
-
+      // Security: Never store winners in public app_settings table. Only upsert to RLS-protected competition_winners.
       const rows = winners.map((w) => ({
         id: w.id,
         period_id: w.period_id,
@@ -735,6 +758,9 @@ class ParticipantPeriodService {
         start_date: p.start_date ? new Date(p.start_date).toISOString() : null,
         end_date: p.end_date ? new Date(p.end_date).toISOString() : null,
         is_published: p.is_published !== undefined ? p.is_published : true,
+        publish_finalists: p.publish_finalists !== undefined ? p.publish_finalists : true,
+        publish_champions: p.winner_reveal_status === 'UNLOCKED',
+        winner_reveal_status: p.winner_reveal_status || 'LOCKED',
         total_winners: p.total_winners || 0,
         total_participants: p.total_participants || 0,
         updated_at: new Date().toISOString(),
@@ -859,6 +885,9 @@ class ParticipantPeriodService {
         start_date: period.start_date || `${effectiveYear}-01-01`,
         end_date: period.end_date || `${effectiveYear}-12-31`,
         is_published: period.is_published !== undefined ? period.is_published : true,
+        publish_finalists: period.publish_finalists !== undefined ? period.publish_finalists : true,
+        publish_champions: period.winner_reveal_status === 'UNLOCKED',
+        winner_reveal_status: period.winner_reveal_status || 'LOCKED',
         created_at: now,
         updated_at: now,
       }
@@ -888,6 +917,9 @@ class ParticipantPeriodService {
         start_date: saved.start_date ? new Date(saved.start_date).toISOString() : null,
         end_date: saved.end_date ? new Date(saved.end_date).toISOString() : null,
         is_published: saved.is_published !== undefined ? saved.is_published : true,
+        publish_finalists: saved.publish_finalists !== undefined ? saved.publish_finalists : true,
+        publish_champions: saved.winner_reveal_status === 'UNLOCKED',
+        winner_reveal_status: saved.winner_reveal_status || 'LOCKED',
         total_winners: saved.total_winners || 0,
         total_participants: saved.total_participants || 0,
         updated_at: new Date().toISOString(),
@@ -1031,7 +1063,6 @@ class ParticipantPeriodService {
     if (hasDirtyLegacyJenjang && typeof window !== 'undefined' && !periodId) {
       try {
         localStorage.setItem(WINNERS_STORAGE_KEY, JSON.stringify(normalized))
-        cloudSyncService.saveCloudSetting('competition_winners', normalized)
       } catch { }
     }
 
@@ -1090,7 +1121,6 @@ class ParticipantPeriodService {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('ogsoreg_winners_updated'))
     }
-    cloudSyncService.saveCloudSetting('competition_winners', list)
     if (isSupabaseConfigured()) {
       const wRow = {
         id: saved.id,
@@ -1130,7 +1160,6 @@ class ParticipantPeriodService {
     const list = this.getWinners().filter((w) => w.id !== id)
     localStorage.setItem(WINNERS_STORAGE_KEY, JSON.stringify(list))
     window.dispatchEvent(new CustomEvent('ogsoreg_winners_updated'))
-    cloudSyncService.saveCloudSetting('competition_winners', list)
     if (isSupabaseConfigured() && cloudCircuitBreaker.canExecuteQuery()) {
       supabase.from('competition_winners').delete().eq('id', id).then(({ error }) => {
         if (error) {
@@ -1152,7 +1181,6 @@ class ParticipantPeriodService {
     const list = this.getWinners().filter((w) => !idSet.has(w.id))
     localStorage.setItem(WINNERS_STORAGE_KEY, JSON.stringify(list))
     window.dispatchEvent(new CustomEvent('ogsoreg_winners_updated'))
-    cloudSyncService.saveCloudSetting('competition_winners', list)
     if (isSupabaseConfigured() && cloudCircuitBreaker.canExecuteQuery()) {
       supabase.from('competition_winners').delete().in('id', ids).then(({ error }) => {
         if (error) {

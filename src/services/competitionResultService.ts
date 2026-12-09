@@ -231,21 +231,7 @@ class CompetitionResultService {
         })
       } catch {}
 
-      // 5. Fetch results from app_settings
-      try {
-        const cloudResults = await cloudSyncService.getCloudSetting<CompetitionResult[] | null>('competition_results', null)
-        if (cloudResults && Array.isArray(cloudResults)) {
-          cloudResults.forEach((r) => {
-            if (r && r.id && !this.deletedResultIds.has(r.id)) {
-              const existing = this.inMemoryResults.get(r.id)
-              if (!existing || new Date(r.updated_at).getTime() >= new Date(existing.updated_at).getTime()) {
-                this.inMemoryResults.set(r.id, r)
-              }
-            }
-          })
-        }
-      } catch {}
-
+      // Security: Never read competition_results from public app_settings!
       this.persistLocalStorage()
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('ogsoreg_results_updated'))
@@ -262,7 +248,6 @@ class CompetitionResultService {
     const list = Array.from(this.inMemoryResults.values())
     try {
       // 1. Save to app_settings key
-      await cloudSyncService.saveCloudSetting('competition_results', list)
       await cloudSyncService.saveCloudSetting('deleted_result_ids', Array.from(this.deletedResultIds))
 
       // 2. Direct upsert to Supabase 'competition_results' table
@@ -713,7 +698,7 @@ class CompetitionResultService {
 
     const isPublished = Boolean(period?.is_published)
     const publishFinalists = isPublished && period?.publish_finalists !== false
-    const publishChampions = isPublished && period?.publish_champions !== false
+    const publishChampions = isPublished && period?.winner_reveal_status === 'UNLOCKED'
 
     // Calculate base statistics
     const allStudents = studentRepository.getRawStore(CANONICAL_INSTITUTION_ID)

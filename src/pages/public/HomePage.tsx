@@ -31,6 +31,7 @@ import { materiService } from '../../services/materiService'
 import { PhotoMarqueeGallery } from '../../components/public/PhotoMarqueeGallery'
 import { MonthlyCalendarView } from '../../components/calendar/MonthlyCalendarView'
 import { OfficialFinalistsTable } from '../../components/public/OfficialFinalistsTable'
+import { PublicWinnerRevealSection } from '../../components/public/PublicWinnerRevealSection'
 import { ScrollReveal } from '../../components/ui/ScrollReveal'
 import { ScrollToTopButton } from '../../components/ui/ScrollToTopButton'
 import { cn } from '../../lib/utils'
@@ -1039,6 +1040,11 @@ export const HomePage: React.FC = () => {
       {/* SECTION 06.2 — OFFICIAL FINALISTS ANNOUNCEMENT (INDEX 1 HTML DATASET) */}
       {/* ========================================================================= */}
       <OfficialFinalistsTable />
+
+      {/* ========================================================================= */}
+      {/* SECTION 06.3 — OFFICIAL WINNER REVEAL (LOCKED / UNLOCKED PER PERIOD)     */}
+      {/* ========================================================================= */}
+      <PublicWinnerRevealSection />
 
       {/* ========================================================================= */}
       {/* SECTION 06.5 — HALL OF FAME PREVIEW (Compact Executive Standings)         */}

@@ -168,19 +168,22 @@ export const PublicParticipantPage: React.FC = () => {
 
                   {/* Highlights */}
                   {(() => {
-                    const actualWinnersCount = participantPeriodService.getWinners(period.id).length
+                    const isUnlocked = period.winner_reveal_status === 'UNLOCKED'
+                    const actualWinnersCount = isUnlocked
+                      ? participantPeriodService.getWinners(period.id).length
+                      : 0
                     return (
                       <div className="grid grid-cols-2 gap-2 pt-2 text-xs">
                         <div className="p-2.5 rounded-xl bg-[#F5F8F4] border border-slate-100">
-                          <div className="text-[10px] text-slate-500">Juara Diumumkan</div>
+                          <div className="text-[10px] text-slate-500">Pengumuman Juara</div>
                           <div className="text-sm font-bold text-[#166534]">
-                            {actualWinnersCount} Pemenang
+                            {isUnlocked ? `${actualWinnersCount} Pemenang` : 'Segera Hadir'}
                           </div>
                         </div>
                         <div className="p-2.5 rounded-xl bg-[#F5F8F4] border border-slate-100">
                           <div className="text-[10px] text-slate-500">Status Publikasi</div>
                           <div className="text-xs font-bold text-slate-800">
-                            {period.is_published ? 'Resmi Terbit' : 'Draf Internal'}
+                            {isUnlocked ? 'Resmi Terbit (UNLOCKED)' : 'Terkunci (LOCKED)'}
                           </div>
                         </div>
                       </div>
