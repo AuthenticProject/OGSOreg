@@ -26,6 +26,8 @@ import {
   History,
   ShieldCheck,
   UserCheck,
+  Upload,
+  FileText,
 } from 'lucide-react'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Button } from '../components/ui/Button'
@@ -50,6 +52,7 @@ import {
   isChampionAward,
   type WinnerPublicationAuditLog,
 } from '../services/winnerPublicationService'
+import { certificatePdfService, formatFileSize } from '../services/certificatePdfService'
 import { studentRepository, CANONICAL_INSTITUTION_ID } from '../services/studentRepository'
 import { KAMPUS_OPTIONS, type StudentKampus } from '../types/campus'
 import type { Student, StudentJenjang } from '../types/student'
@@ -102,6 +105,19 @@ export const PeriodDetailPage: React.FC = () => {
   const [editingWinner, setEditingWinner] = useState<PeriodWinner | null>(null)
   const [previewCert, setPreviewCert] = useState<PeriodCertificate | null>(null)
   const [isPreviewWinnersOpen, setIsPreviewWinnersOpen] = useState(false)
+
+  // Upload PDF Certificate Modal (Super Admin Only)
+  const [isUploadCertModalOpen, setIsUploadCertModalOpen] = useState(false)
+  const [uploadCertType, setUploadCertType] = useState<'winner' | 'participant'>('winner')
+  const [uploadCertCampus, setUploadCertCampus] = useState<StudentKampus>('Gontor 1')
+  const [uploadCertRecipient, setUploadCertRecipient] = useState('')
+  const [uploadCertNisn, setUploadCertNisn] = useState('')
+  const [uploadCertJenjang, setUploadCertJenjang] = useState('Jenjang 1')
+  const [uploadCertAwardTitle, setUploadCertAwardTitle] = useState('')
+  const [uploadCertFile, setUploadCertFile] = useState<File | null>(null)
+  const [uploadCertError, setUploadCertError] = useState<string | null>(null)
+  const [isUploadingCert, setIsUploadingCert] = useState(false)
+  const [uploadParticipantQuery, setUploadParticipantQuery] = useState('')
 
   // Publication Control & Audit Log (Super Admin only for lock/unlock)
   const [allPeriods, setAllPeriods] = useState<CompetitionPeriod[]>(() =>
@@ -286,8 +302,12 @@ export const PeriodDetailPage: React.FC = () => {
   }
 
   const filteredWinners = filterList(winners)
-  const filteredWinnerCerts = filterList(winnerCerts)
-  const filteredParticipantCerts = filterList(participantCerts)
+  const filteredWinnerCerts = filterList(winnerCerts).filter(
+    (c) => isSuperAdmin || !assignedCampus || c.campus === assignedCampus
+  )
+  const filteredParticipantCerts = filterList(participantCerts).filter(
+    (c) => isSuperAdmin || !assignedCampus || c.campus === assignedCampus
+  )
 
   // Always keep winners sorted by official rank order:
   // Juara 1 -> Juara 2 -> Juara 3 -> Juara Harapan 1 -> Juara Harapan 2
@@ -497,22 +517,95 @@ export const PeriodDetailPage: React.FC = () => {
     loadPeriodData()
   }
 
-  // Generate / Download certificate simulation
-  const handleDownloadPdf = (cert: PeriodCertificate) => {
-    const typeStr = (cert?.certificate_type || 'WINNER').toUpperCase()
-    const nameStr = (cert?.recipient_name || 'santri').replace(/\s+/g, '_')
-    const numStr = (cert?.certificate_number || 'CERT').replace(/\//g, '-')
-    const filename = `Sertifikat_${typeStr}_${nameStr}_${numStr}.pdf`
-    alert(`Mengunduh berkas resmi PDF:\n${filename}\n\nNomor: ${cert?.certificate_number || '-'}\nKode Verifikasi: ${cert?.verification_code || '-'}`)
+  const uploadCampusParticipants = useMemo(() => {
+    const all = studentRepository.getRawStore(CANONICAL_INSTITUTION_ID)
+    const byCampus = all.filter((s) => s.kampus === uploadCertCampus)
+    if (!uploadParticipantQuery.trim()) return byCampus.slice(0, 15)
+    const q = uploadParticipantQuery.toLowerCase().trim()
+    return byCampus
+      .filter(
+        (s) =>
+          s.full_name.toLowerCase().includes(q) ||
+          s.username.toLowerCase().includes(q)
+      )
+      .slice(0, 15)
+  }, [uploadCertCampus, uploadParticipantQuery])
+
+  const handleOpenUploadCertModal = (type: 'winner' | 'participant') => {
+    if (!isSuperAdmin) {
+      alert('Akses Ditolak: Hanya Super Admin yang berwenang mengunggah PDF sertifikat.')
+      return
+    }
+    setUploadCertType(type)
+    setUploadCertCampus('Gontor 1')
+    setUploadCertRecipient('')
+    setUploadCertNisn('')
+    setUploadCertJenjang(isLegacyPeriod ? '' : 'Jenjang 1')
+    setUploadCertAwardTitle(
+      type === 'winner' ? 'Sertifikat Pemenang OGSO' : 'Sertifikat Peserta OGSO'
+    )
+    setUploadCertFile(null)
+    setUploadCertError(null)
+    setUploadParticipantQuery('')
+    setIsUploadCertModalOpen(true)
   }
 
-  const handleDeleteCert = (id: string, recipientName: string) => {
+  const handleUploadCertSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!period || !isSuperAdmin) return
+    if (!uploadCertFile) {
+      setUploadCertError('Silakan pilih berkas PDF sertifikat terlebih dahulu.')
+      return
+    }
+    if (!uploadCertRecipient.trim()) {
+      setUploadCertError('Nama penerima atau label sertifikat wajib diisi.')
+      return
+    }
+
+    setIsUploadingCert(true)
+    setUploadCertError(null)
+    const res = await certificatePdfService.uploadCertificatePdf({
+      file: uploadCertFile,
+      periodId: period.id,
+      certificateType: uploadCertType,
+      campus: uploadCertCampus,
+      recipientName: uploadCertRecipient.trim(),
+      nisnUsername: uploadCertNisn.trim(),
+      jenjang: isLegacyPeriod ? undefined : uploadCertJenjang,
+      awardTitle: uploadCertAwardTitle.trim(),
+      actorProfile: appProfile,
+    })
+    setIsUploadingCert(false)
+
+    if (!res.success) {
+      setUploadCertError(res.error || 'Gagal mengunggah PDF sertifikat.')
+      return
+    }
+
+    setIsUploadCertModalOpen(false)
+    setUploadCertFile(null)
+    loadPeriodData()
+  }
+
+  // Download actual uploaded PDF (with strict campus isolation for Campus Admin)
+  const handleDownloadPdf = async (cert: PeriodCertificate) => {
+    const res = await certificatePdfService.downloadCertificatePdf(cert, appProfile)
+    if (!res.success) {
+      alert(res.error || 'Gagal mengunduh berkas PDF sertifikat.')
+    }
+  }
+
+  const handleDeleteCert = async (cert: PeriodCertificate) => {
     if (!isSuperAdmin) {
       alert('Akses Ditolak: Hanya Super Admin yang berwenang menghapus sertifikat.')
       return
     }
-    if (window.confirm(`Hapus sertifikat untuk '${recipientName}'? Tindakan ini tidak dapat dibatalkan.`)) {
-      participantPeriodService.deleteCertificate(id)
+    if (window.confirm(`Hapus sertifikat untuk '${cert.recipient_name}'? Tindakan ini tidak dapat dibatalkan.`)) {
+      const res = await certificatePdfService.deleteCertificatePdf(cert, appProfile)
+      if (!res.success) {
+        alert(res.error || 'Gagal menghapus sertifikat.')
+        return
+      }
       loadPeriodData()
     }
   }
@@ -805,7 +898,7 @@ export const PeriodDetailPage: React.FC = () => {
           }`}
         >
           <Award className="w-4 h-4 text-amber-600" />
-          <span>B. Unduh Sertifikat Pemenang ({winnerCerts.length})</span>
+          <span>B. Sertifikat Pemenang ({filteredWinnerCerts.length})</span>
         </button>
 
         <button
@@ -817,7 +910,7 @@ export const PeriodDetailPage: React.FC = () => {
           }`}
         >
           <Sparkles className="w-4 h-4 text-emerald-600" />
-          <span>C. Unduh Sertifikat Peserta ({participantCerts.length})</span>
+          <span>C. Sertifikat Peserta ({filteredParticipantCerts.length})</span>
         </button>
       </div>
 
@@ -1296,167 +1389,263 @@ export const PeriodDetailPage: React.FC = () => {
       )}
 
       {/* ======================================================== */}
-      {/* SECTION B: UNDUH SERTIFIKAT PEMENANG                     */}
+      {/* SECTION B: UNDUH & UNGGAH SERTIFIKAT PEMENANG            */}
       {/* ======================================================== */}
       {activeTab === 'winner_certs' && (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-amber-50/70 border border-amber-200">
+            <div className="text-xs text-amber-950 space-y-0.5">
+              <p className="font-bold">
+                {isSuperAdmin
+                  ? 'Kelola & Unggah PDF Sertifikat Pemenang (Semua Kampus)'
+                  : `Sertifikat Pemenang Kontingen ${assignedCampus}`}
+              </p>
+              <p className="text-[11px] text-amber-800">
+                {isSuperAdmin
+                  ? 'Unggah berkas PDF sertifikat pemenang per santri atau kolektif per kampus agar dapat diunduh oleh masing-masing Admin Kampus.'
+                  : `Anda dapat mengunduh berkas PDF sertifikat pemenang resmi khusus kontingen ${assignedCampus}.`}
+              </p>
+            </div>
+            {isSuperAdmin && (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => handleOpenUploadCertModal('winner')}
+                leftIcon={<Upload className="w-4 h-4 mr-1" />}
+                className="bg-amber-700 hover:bg-amber-800 text-white"
+              >
+                Unggah PDF Sertifikat Pemenang
+              </Button>
+            )}
+          </div>
+
           {sortedWinnerCerts.length === 0 ? (
             <EmptyState
               title="Belum Ada Sertifikat Pemenang"
-              description="Belum ada sertifikat juara yang diterbitkan untuk periode ini."
+              description={
+                isSuperAdmin
+                  ? 'Belum ada sertifikat juara yang diunggah untuk periode ini. Klik "Unggah PDF Sertifikat Pemenang" untuk menambahkan.'
+                  : `Belum ada sertifikat pemenang yang diunggah untuk kontingen ${assignedCampus}.`
+              }
             />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {sortedWinnerCerts.map((cert) => (
-                <div
-                  key={cert.id}
-                  className="p-5 rounded-2xl bg-white border border-amber-200/80 hover:border-amber-400 shadow-subtle hover:shadow-md transition-all flex flex-col justify-between space-y-4"
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                        <Award className="w-3 h-3 text-amber-700" />
-                        <span>Sertifikat Pemenang</span>
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-400">{cert.certificate_number}</span>
-                    </div>
+              {sortedWinnerCerts.map((cert) => {
+                const hasPdf = Boolean(cert.pdf_storage_path || cert.pdf_url)
+                return (
+                  <div
+                    key={cert.id}
+                    className="p-5 rounded-2xl bg-white border border-amber-200/80 hover:border-amber-400 shadow-subtle hover:shadow-md transition-all flex flex-col justify-between space-y-4"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                          <Award className="w-3 h-3 text-amber-700" />
+                          <span>Sertifikat Pemenang</span>
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            hasPdf
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-slate-100 text-slate-500 border-slate-200'
+                          }`}
+                        >
+                          <FileText className="w-3 h-3" />
+                          {hasPdf ? 'PDF Siap' : 'Belum Upload'}
+                        </span>
+                      </div>
 
-                    <div>
-                      <h4 className="font-bold text-sm text-slate-900">{cert.recipient_name}</h4>
-                      <p className="text-xs text-amber-800 font-semibold mt-0.5">{cert.award_title}</p>
-                    </div>
+                      <div>
+                        <h4 className="font-bold text-sm text-slate-900">{cert.recipient_name}</h4>
+                        <p className="text-xs text-amber-800 font-semibold mt-0.5">{cert.award_title}</p>
+                      </div>
 
-                    <div className="text-[11px] text-slate-500 space-y-0.5 pt-1">
-                      <p>
-                        Kampus: <strong>{cert.campus}</strong>
-                      </p>
-                      {!isLegacyPeriod && cert.jenjang && (
+                      <div className="text-[11px] text-slate-500 space-y-0.5 pt-1">
                         <p>
-                          Jenjang: <strong>{cert.jenjang}</strong>
+                          Kampus: <strong>{cert.campus}</strong>
                         </p>
-                      )}
-                      <p className="font-mono text-[10px] text-slate-400">Verifikasi: {cert.verification_code}</p>
+                        {!isLegacyPeriod && cert.jenjang && (
+                          <p>
+                            Jenjang: <strong>{cert.jenjang}</strong>
+                          </p>
+                        )}
+                        {cert.pdf_file_name && (
+                          <p className="text-[10px] text-emerald-700 font-medium truncate">
+                            Berkas: {cert.pdf_file_name} {cert.pdf_file_size ? `(${formatFileSize(cert.pdf_file_size)})` : ''}
+                          </p>
+                        )}
+                        <p className="font-mono text-[10px] text-slate-400">{cert.certificate_number}</p>
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setPreviewCert(cert)}
-                        leftIcon={<Eye className="w-3.5 h-3.5 mr-1" />}
-                      >
-                        Pratinjau
-                      </Button>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={() => handleDownloadPdf(cert)}
-                        leftIcon={<Download className="w-3.5 h-3.5 mr-1" />}
-                        className="bg-amber-700 hover:bg-amber-800 text-white"
-                      >
-                        Unduh PDF
-                      </Button>
+                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setPreviewCert(cert)}
+                          leftIcon={<Eye className="w-3.5 h-3.5 mr-1" />}
+                        >
+                          Pratinjau
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={!hasPdf}
+                          onClick={() => handleDownloadPdf(cert)}
+                          leftIcon={<Download className="w-3.5 h-3.5 mr-1" />}
+                          className="bg-amber-700 hover:bg-amber-800 text-white disabled:opacity-50"
+                        >
+                          Unduh PDF
+                        </Button>
+                      </div>
+                      {isSuperAdmin && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleDeleteCert(cert)}
+                          leftIcon={<Trash2 className="w-3.5 h-3.5 text-rose-500 mr-1" />}
+                          className="text-rose-600 hover:text-rose-700 hover:bg-rose-50 px-2"
+                          title="Hapus Sertifikat"
+                        >
+                          Hapus
+                        </Button>
+                      )}
                     </div>
-                    {isSuperAdmin && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleDeleteCert(cert.id, cert.recipient_name)}
-                        leftIcon={<Trash2 className="w-3.5 h-3.5 text-rose-500 mr-1" />}
-                        className="text-rose-600 hover:text-rose-700 hover:bg-rose-50 px-2"
-                        title="Hapus Sertifikat"
-                      >
-                        Hapus
-                      </Button>
-                    )}
                   </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           )}
         </div>
       )}
 
       {/* ======================================================== */}
-      {/* SECTION C: UNDUH SERTIFIKAT PESERTA                     */}
+      {/* SECTION C: UNDUH & UNGGAH SERTIFIKAT PESERTA             */}
       {/* ======================================================== */}
       {activeTab === 'participant_certs' && (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200">
+            <div className="text-xs text-emerald-950 space-y-0.5">
+              <p className="font-bold">
+                {isSuperAdmin
+                  ? 'Kelola & Unggah PDF Sertifikat Peserta (Semua Kampus)'
+                  : `Sertifikat Peserta Kontingen ${assignedCampus}`}
+              </p>
+              <p className="text-[11px] text-emerald-800">
+                {isSuperAdmin
+                  ? 'Unggah berkas PDF sertifikat kepesertaan per santri atau kolektif per kampus agar dapat diunduh oleh masing-masing Admin Kampus.'
+                  : `Anda dapat mengunduh berkas PDF sertifikat peserta resmi khusus kontingen ${assignedCampus}.`}
+              </p>
+            </div>
+            {isSuperAdmin && (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => handleOpenUploadCertModal('participant')}
+                leftIcon={<Upload className="w-4 h-4 mr-1" />}
+              >
+                Unggah PDF Sertifikat Peserta
+              </Button>
+            )}
+          </div>
+
           {filteredParticipantCerts.length === 0 ? (
             <EmptyState
               title="Belum Ada Sertifikat Peserta"
-              description="Belum ada sertifikat kepesertaan yang diterbitkan untuk periode ini."
+              description={
+                isSuperAdmin
+                  ? 'Belum ada sertifikat kepesertaan yang diunggah untuk periode ini. Klik "Unggah PDF Sertifikat Peserta" untuk menambahkan.'
+                  : `Belum ada sertifikat peserta yang diunggah untuk kontingen ${assignedCampus}.`
+              }
             />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredParticipantCerts.map((cert) => (
-                <div
-                  key={cert.id}
-                  className="p-5 rounded-2xl bg-white border border-emerald-200/80 hover:border-emerald-400 shadow-subtle hover:shadow-md transition-all flex flex-col justify-between space-y-4"
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300">
-                        <Sparkles className="w-3 h-3 text-emerald-700" />
-                        <span>Sertifikat Kepesertaan</span>
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-400">{cert.certificate_number}</span>
-                    </div>
+              {filteredParticipantCerts.map((cert) => {
+                const hasPdf = Boolean(cert.pdf_storage_path || cert.pdf_url)
+                return (
+                  <div
+                    key={cert.id}
+                    className="p-5 rounded-2xl bg-white border border-emerald-200/80 hover:border-emerald-400 shadow-subtle hover:shadow-md transition-all flex flex-col justify-between space-y-4"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300">
+                          <Sparkles className="w-3 h-3 text-emerald-700" />
+                          <span>Sertifikat Kepesertaan</span>
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            hasPdf
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-slate-100 text-slate-500 border-slate-200'
+                          }`}
+                        >
+                          <FileText className="w-3 h-3" />
+                          {hasPdf ? 'PDF Siap' : 'Belum Upload'}
+                        </span>
+                      </div>
 
-                    <div>
-                      <h4 className="font-bold text-sm text-slate-900">{cert.recipient_name}</h4>
-                      <p className="text-xs text-slate-600 mt-0.5">{cert.award_title}</p>
-                    </div>
+                      <div>
+                        <h4 className="font-bold text-sm text-slate-900">{cert.recipient_name}</h4>
+                        <p className="text-xs text-slate-600 mt-0.5">{cert.award_title}</p>
+                      </div>
 
-                    <div className="text-[11px] text-slate-500 space-y-0.5 pt-1">
-                      <p>
-                        Kampus: <strong>{cert.campus}</strong>
-                      </p>
-                      {!isLegacyPeriod && cert.jenjang && (
+                      <div className="text-[11px] text-slate-500 space-y-0.5 pt-1">
                         <p>
-                          Jenjang: <strong>{cert.jenjang}</strong>
+                          Kampus: <strong>{cert.campus}</strong>
                         </p>
-                      )}
-                      <p className="font-mono text-[10px] text-slate-400">Verifikasi: {cert.verification_code}</p>
+                        {!isLegacyPeriod && cert.jenjang && (
+                          <p>
+                            Jenjang: <strong>{cert.jenjang}</strong>
+                          </p>
+                        )}
+                        {cert.pdf_file_name && (
+                          <p className="text-[10px] text-emerald-700 font-medium truncate">
+                            Berkas: {cert.pdf_file_name} {cert.pdf_file_size ? `(${formatFileSize(cert.pdf_file_size)})` : ''}
+                          </p>
+                        )}
+                        <p className="font-mono text-[10px] text-slate-400">{cert.certificate_number}</p>
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setPreviewCert(cert)}
-                        leftIcon={<Eye className="w-3.5 h-3.5 mr-1" />}
-                      >
-                        Pratinjau
-                      </Button>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={() => handleDownloadPdf(cert)}
-                        leftIcon={<Download className="w-3.5 h-3.5 mr-1" />}
-                      >
-                        Unduh PDF
-                      </Button>
+                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setPreviewCert(cert)}
+                          leftIcon={<Eye className="w-3.5 h-3.5 mr-1" />}
+                        >
+                          Pratinjau
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={!hasPdf}
+                          onClick={() => handleDownloadPdf(cert)}
+                          leftIcon={<Download className="w-3.5 h-3.5 mr-1" />}
+                          className="disabled:opacity-50"
+                        >
+                          Unduh PDF
+                        </Button>
+                      </div>
+                      {isSuperAdmin && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleDeleteCert(cert)}
+                          leftIcon={<Trash2 className="w-3.5 h-3.5 text-rose-500 mr-1" />}
+                          className="text-rose-600 hover:text-rose-700 hover:bg-rose-50 px-2"
+                          title="Hapus Sertifikat"
+                        >
+                          Hapus
+                        </Button>
+                      )}
                     </div>
-                    {isSuperAdmin && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleDeleteCert(cert.id, cert.recipient_name)}
-                        leftIcon={<Trash2 className="w-3.5 h-3.5 text-rose-500 mr-1" />}
-                        className="text-rose-600 hover:text-rose-700 hover:bg-rose-50 px-2"
-                        title="Hapus Sertifikat"
-                      >
-                        Hapus
-                      </Button>
-                    )}
                   </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           )}
         </div>
@@ -1897,6 +2086,186 @@ export const PeriodDetailPage: React.FC = () => {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL UNGGAH PDF SERTIFIKAT (Super Admin Only) */}
+      {isUploadCertModalOpen && isSuperAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl max-w-lg w-full border border-border shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border bg-slate-50 shrink-0">
+              <div className="flex items-center gap-2">
+                <Upload className="w-5 h-5 text-emerald-700" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Unggah PDF {uploadCertType === 'winner' ? 'Sertifikat Pemenang' : 'Sertifikat Peserta'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsUploadCertModalOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUploadCertSubmit} className="p-5 space-y-3.5 text-xs overflow-y-auto">
+              {uploadCertError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                  {uploadCertError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700">Jenis Sertifikat</label>
+                  <select
+                    value={uploadCertType}
+                    onChange={(e) => setUploadCertType(e.target.value as 'winner' | 'participant')}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-semibold"
+                  >
+                    <option value="winner">Sertifikat Pemenang</option>
+                    <option value="participant">Sertifikat Peserta</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700">Kampus Tujuan</label>
+                  <select
+                    value={uploadCertCampus}
+                    onChange={(e) => setUploadCertCampus(e.target.value as StudentKampus)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-semibold"
+                  >
+                    {KAMPUS_OPTIONS.map((k) => (
+                      <option key={k} value={k}>
+                        {k}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Optional Participant Picker for selected campus */}
+              <div className="space-y-1.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <label className="font-semibold text-slate-700 flex items-center gap-1.5">
+                  <UserCheck className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Pilih Santri {uploadCertCampus} (Opsional — atau isi manual untuk kolektif)</span>
+                </label>
+                <input
+                  type="text"
+                  value={uploadParticipantQuery}
+                  onChange={(e) => setUploadParticipantQuery(e.target.value)}
+                  placeholder={`Cari santri di ${uploadCertCampus}...`}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                />
+                {uploadCampusParticipants.length > 0 && (
+                  <div className="max-h-24 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
+                    {uploadCampusParticipants.map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => {
+                          setUploadCertRecipient(st.full_name)
+                          setUploadCertNisn(st.username || '')
+                          if (!isLegacyPeriod && st.jenjang) setUploadCertJenjang(st.jenjang)
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 text-[11px] flex items-center justify-between hover:bg-emerald-50 cursor-pointer"
+                      >
+                        <span className="font-medium text-slate-800 truncate">{st.full_name}</span>
+                        <span className="text-[10px] text-slate-500 ml-2 shrink-0">{st.jenjang || st.kampus}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <label className="font-semibold text-slate-700">Nama Penerima / Label Berkas</label>
+                <input
+                  type="text"
+                  required
+                  value={uploadCertRecipient}
+                  onChange={(e) => setUploadCertRecipient(e.target.value)}
+                  placeholder={`Contoh: Ahmad Fauzan atau Kolektif Peserta ${uploadCertCampus}`}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                />
+              </div>
+
+              <div className={isLegacyPeriod ? 'space-y-1' : 'grid grid-cols-2 gap-3'}>
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700">Keterangan / Penghargaan</label>
+                  <input
+                    type="text"
+                    value={uploadCertAwardTitle}
+                    onChange={(e) => setUploadCertAwardTitle(e.target.value)}
+                    placeholder={
+                      uploadCertType === 'winner'
+                        ? 'Contoh: Juara 1 Matematika Terpadu'
+                        : 'Contoh: Peserta Resmi OGSO 2026'
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+                {!isLegacyPeriod && (
+                  <div className="space-y-1">
+                    <label className="font-semibold text-slate-700">Jenjang (Opsional)</label>
+                    <select
+                      value={uploadCertJenjang}
+                      onChange={(e) => setUploadCertJenjang(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                    >
+                      <option value="">Semua Jenjang / Kolektif</option>
+                      <option value="Jenjang 1">Jenjang 1</option>
+                      <option value="Jenjang 2">Jenjang 2</option>
+                      <option value="Jenjang 3">Jenjang 3</option>
+                      <option value="Jenjang 4">Jenjang 4</option>
+                      <option value="Jenjang 5">Jenjang 5</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="font-semibold text-slate-700">Berkas PDF Sertifikat (Maks. 15 MB)</label>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  required
+                  onChange={(e) => setUploadCertFile(e.target.files?.[0] || null)}
+                  className="w-full px-3 py-2 border border-dashed border-emerald-400 rounded-xl bg-emerald-50/40 text-xs cursor-pointer"
+                />
+                {uploadCertFile && (
+                  <p className="text-[11px] text-emerald-800 font-semibold flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>
+                      {uploadCertFile.name} ({formatFileSize(uploadCertFile.size)})
+                    </span>
+                  </p>
+                )}
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isUploadingCert}
+                  onClick={() => setIsUploadCertModalOpen(false)}
+                >
+                  Batal
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={isUploadingCert}
+                  leftIcon={<Upload className="w-3.5 h-3.5 mr-1" />}
+                >
+                  {isUploadingCert ? 'Mengunggah...' : 'Unggah & Simpan PDF'}
+                </Button>
+              </div>
+            </form>
           </div>
         </div>
       )}

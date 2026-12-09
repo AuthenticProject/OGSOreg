@@ -50,6 +50,25 @@ BEGIN
     END IF;
 END $$;
 
+-- Only the newest season defaults to LOCKED; all earlier seasons default to UNLOCKED
+WITH newest_period AS (
+    SELECT id
+    FROM public.competition_periods
+    ORDER BY year DESC, start_date DESC NULLS LAST, created_at DESC
+    LIMIT 1
+)
+UPDATE public.competition_periods cp
+SET
+    winner_reveal_status = CASE
+        WHEN cp.id = (SELECT id FROM newest_period) THEN 'LOCKED'
+        ELSE 'UNLOCKED'
+    END,
+    publish_champions = CASE
+        WHEN cp.id = (SELECT id FROM newest_period) THEN false
+        ELSE true
+    END
+WHERE cp.winner_locked_by IS NULL AND cp.winner_unlocked_by IS NULL;
+
 -- 2. ENSURE COMPETITION WINNERS TABLE EXISTS
 CREATE TABLE IF NOT EXISTS public.competition_winners (
     id TEXT PRIMARY KEY,

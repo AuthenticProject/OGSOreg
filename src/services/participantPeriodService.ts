@@ -137,6 +137,12 @@ export interface PeriodCertificate {
   is_published: boolean
   is_revoked: boolean
   verification_code: string
+  pdf_url?: string
+  pdf_storage_path?: string
+  pdf_file_name?: string
+  pdf_file_size?: number
+  uploaded_by?: string
+  uploaded_at?: string
   created_at: string
 }
 
@@ -357,8 +363,8 @@ const INITIAL_PERIODS: CompetitionPeriod[] = [
     end_date: '2025-10-25',
     is_published: true,
     publish_finalists: true,
-    publish_champions: false,
-    winner_reveal_status: 'LOCKED',
+    publish_champions: true,
+    winner_reveal_status: 'UNLOCKED',
     total_winners: 15,
     total_participants: 120,
     created_at: '2025-01-01T00:00:00Z',
@@ -375,8 +381,8 @@ const INITIAL_PERIODS: CompetitionPeriod[] = [
     end_date: '2024-10-28',
     is_published: true,
     publish_finalists: true,
-    publish_champions: false,
-    winner_reveal_status: 'LOCKED',
+    publish_champions: true,
+    winner_reveal_status: 'UNLOCKED',
     total_winners: 12,
     total_participants: 98,
     created_at: '2024-01-01T00:00:00Z',
@@ -625,13 +631,29 @@ class ParticipantPeriodService {
         } catch { }
       }
 
-      // Security: Never read competition_winners from public app_settings!
-      // If unauthenticated, purge any cached winners belonging to LOCKED periods.
+      // Security: Only read legacy app_settings winners for UNLOCKED periods (or when authenticated).
+      // This restores Season 1-4 winners while keeping the newest LOCKED season completely private.
       const unlockedPeriodIds = new Set(
         this.getPeriods()
           .filter((p) => p.winner_reveal_status === 'UNLOCKED')
           .map((p) => p.id)
       )
+
+      try {
+        const appSettingsWinners = await cloudSyncService.getCloudSetting<PeriodWinner[] | null>('competition_winners', null)
+        if (appSettingsWinners && Array.isArray(appSettingsWinners) && appSettingsWinners.length > 0) {
+          const safeAppWinners = isAuthenticatedSession
+            ? appSettingsWinners
+            : appSettingsWinners.filter((w) => w && unlockedPeriodIds.has(w.period_id))
+          if (!cloudWinners || cloudWinners.length === 0) {
+            cloudWinners = safeAppWinners
+          } else {
+            const cwIds = new Set(cloudWinners.map((w) => w.id))
+            const missing = safeAppWinners.filter((w) => !cwIds.has(w.id))
+            cloudWinners = [...cloudWinners, ...missing]
+          }
+        }
+      } catch { }
 
       // Filter out deleted winners and clean up lingering records in cloud
       const lingeringWinnerIds: string[] = []
@@ -823,8 +845,9 @@ class ParticipantPeriodService {
       }
 
       // Always dynamically calculate and sync total_winners from actual winners in storage
+      // Rule: Only the newest season defaults to LOCKED; all earlier seasons default to UNLOCKED.
       const allWinners = this.getWinners()
-      const synced = list.map((p) => {
+      const synced = list.map((p, idx) => {
         const nameMatch = p.name ? p.name.match(/\b(20\d\d)\b/) : null
         const correctYear = nameMatch ? parseInt(nameMatch[1], 10) : Number(p.year)
         const pWinners = allWinners.filter((w) => {
@@ -833,9 +856,16 @@ class ParticipantPeriodService {
           if (p.id.startsWith('period-') && w.period_id === p.id.replace('period-', '')) return true
           return false
         })
+        const defaultRevealStatus: WinnerRevealStatus = idx === 0 ? 'LOCKED' : 'UNLOCKED'
+        const effectiveRevealStatus: WinnerRevealStatus =
+          p.winner_reveal_status === 'UNLOCKED' || p.winner_reveal_status === 'LOCKED'
+            ? p.winner_reveal_status
+            : defaultRevealStatus
         return {
           ...p,
           year: correctYear,
+          winner_reveal_status: effectiveRevealStatus,
+          publish_champions: effectiveRevealStatus === 'UNLOCKED',
           total_winners: pWinners.length,
         }
       })
@@ -898,7 +928,15 @@ class ParticipantPeriodService {
     if (saved.slug) removeDeletedPeriodId(saved.slug)
 
     // Always sort newest to oldest when saving any period
-    const sorted = sortPeriodsNewestFirst(list)
+    let sorted = sortPeriodsNewestFirst(list)
+    // When a brand-new season becomes the newest period, ensure older seasons without an explicit Super Admin lock are UNLOCKED
+    if (existingIdx < 0 && sorted[0]?.id === saved.id) {
+      sorted = sorted.map((p, idx) =>
+        idx > 0 && !p.winner_locked_by
+          ? { ...p, winner_reveal_status: 'UNLOCKED', publish_champions: true }
+          : p
+      )
+    }
     if (typeof window !== 'undefined') {
       localStorage.setItem(PERIODS_STORAGE_KEY, JSON.stringify(sorted))
       window.dispatchEvent(new CustomEvent('ogsoreg_periods_updated'))

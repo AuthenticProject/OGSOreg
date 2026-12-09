@@ -77,9 +77,10 @@ async function runTests() {
     updated_at: new Date().toISOString(),
   }
 
-  console.log('1. Checking default publication state is LOCKED...')
+  console.log('1. Checking newest period defaults to LOCKED, older periods default to UNLOCKED...')
   assert.equal(winnerPublicationService.getPeriodRevealStatus('period-ogso-2026'), 'LOCKED')
-  assert.equal(winnerPublicationService.getPeriodRevealStatus('period-ogso-2025'), 'LOCKED')
+  assert.equal(winnerPublicationService.getPeriodRevealStatus('period-ogso-2025'), 'UNLOCKED')
+  assert.equal(winnerPublicationService.getPeriodRevealStatus('period-ogso-2024'), 'UNLOCKED')
 
   console.log('2. Adding winners as authorized admin (must NOT auto-publish)...')
   const w1 = participantPeriodService.saveWinner({
@@ -138,11 +139,19 @@ async function runTests() {
   assert.equal(superUnlock.auditLog?.new_status, 'UNLOCKED')
   assert.equal(superUnlock.auditLog?.actor_username, superAdminProfile.username)
 
-  console.log('6. Verifying independent period states (period-ogso-2025 remains LOCKED)...')
-  assert.equal(winnerPublicationService.getPeriodRevealStatus('period-ogso-2025'), 'LOCKED')
+  console.log('6. Verifying independent period states (period-ogso-2025 is UNLOCKED, period-ogso-2026 is UNLOCKED)...')
+  assert.equal(winnerPublicationService.getPeriodRevealStatus('period-ogso-2025'), 'UNLOCKED')
   const public2025 = await winnerPublicationService.getPublicWinners('period-ogso-2025')
-  assert.equal(public2025.status, 'LOCKED')
-  assert.equal(public2025.winners.length, 0)
+  assert.equal(public2025.status, 'UNLOCKED')
+
+  console.log('6b. Verifying adding a new future season (2027) locks 2027 by default and keeps older seasons unlocked...')
+  const season2027 = participantPeriodService.savePeriod({
+    id: 'period-ogso-2027',
+    name: 'OGSO 2027',
+    year: 2027,
+  })
+  assert.equal(winnerPublicationService.getPeriodRevealStatus(season2027.id), 'LOCKED')
+  assert.equal(winnerPublicationService.getPeriodRevealStatus('period-ogso-2026'), 'UNLOCKED')
 
   console.log('7. Verifying unlocked public winners are returned & sanitized...')
   const publicUnlocked2026 = await winnerPublicationService.getPublicWinners('period-ogso-2026')
