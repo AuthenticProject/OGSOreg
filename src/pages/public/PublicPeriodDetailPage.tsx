@@ -42,7 +42,7 @@ export const PublicPeriodDetailPage: React.FC = () => {
 
     setIsSyncing(true)
     participantPeriodService
-      .syncFromCloud()
+      .syncFromCloud(true)
       .catch(() => {})
       .finally(() => {
         loadData().finally(() => {

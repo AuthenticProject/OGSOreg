@@ -508,7 +508,10 @@ class ParticipantPeriodService {
       })
 
       cloudSyncService.subscribeCloudSetting('competition_periods', () => {
-        if (cloudCircuitBreaker.canExecuteQuery()) this.syncFromCloud().catch(() => { })
+        if (cloudCircuitBreaker.canExecuteQuery()) this.syncFromCloud(true).catch(() => { })
+      })
+      cloudSyncService.subscribeCloudSetting('winner_reveal_statuses', () => {
+        if (cloudCircuitBreaker.canExecuteQuery()) this.syncFromCloud(true).catch(() => { })
       })
       cloudSyncService.subscribeCloudSetting('competition_certificates', () => {
         if (cloudCircuitBreaker.canExecuteQuery()) this.syncFromCloud().catch(() => { })
@@ -570,8 +573,42 @@ class ParticipantPeriodService {
         supabase.from('competition_periods').delete().in('id', lingeringPeriodIds).then(() => { })
       }
 
+      // Merge authoritative winner_reveal_statuses from app_settings (safe metadata, no winner names)
+      let revealStatusMap: Record<string, WinnerRevealStatus> = {}
+      try {
+        const cloudStatuses = await cloudSyncService.getCloudSetting<Record<string, WinnerRevealStatus>>('winner_reveal_statuses', {})
+        if (cloudStatuses && typeof cloudStatuses === 'object') {
+          revealStatusMap = cloudStatuses
+        }
+      } catch { }
+
       if (cloudPeriods && Array.isArray(cloudPeriods) && cloudPeriods.length > 0) {
         const localPeriods = this.getPeriods().filter((p) => !deletedPeriodSet.has(p.id) && (!p.slug || !deletedPeriodSet.has(p.slug)))
+        const localById = new Map(localPeriods.map((lp) => [lp.id, lp]))
+        cloudPeriods = cloudPeriods.map((p) => {
+          const overrideStatus = revealStatusMap[p.id]
+          if (overrideStatus === 'LOCKED' || overrideStatus === 'UNLOCKED') {
+            return {
+              ...p,
+              winner_reveal_status: overrideStatus,
+              publish_champions: overrideStatus === 'UNLOCKED',
+            }
+          }
+          const localMatch = localById.get(p.id)
+          if (
+            localMatch &&
+            !p.winner_reveal_status &&
+            localMatch.winner_reveal_status &&
+            new Date(localMatch.updated_at || 0).getTime() >= new Date(p.updated_at || 0).getTime()
+          ) {
+            return {
+              ...p,
+              winner_reveal_status: localMatch.winner_reveal_status,
+              publish_champions: localMatch.winner_reveal_status === 'UNLOCKED',
+            }
+          }
+          return p
+        })
         const cloudIdSet = new Set(cloudPeriods.map((p) => p.id))
         const unuploaded = localPeriods.filter((p) => !cloudIdSet.has(p.id) && !INITIAL_PERIODS.some((ip) => ip.id === p.id))
         const merged = sortPeriodsNewestFirst([...cloudPeriods, ...unuploaded].filter((p) => !deletedPeriodSet.has(p.id) && (!p.slug || !deletedPeriodSet.has(p.slug))))
@@ -581,8 +618,18 @@ class ParticipantPeriodService {
           this.uploadPeriodsToCloud(merged).catch(() => { })
         }
       } else {
-        const localPeriods = this.getPeriods().filter((p) => !deletedPeriodSet.has(p.id) && (!p.slug || !deletedPeriodSet.has(p.slug)))
+        const localPeriods = this.getPeriods()
+          .filter((p) => !deletedPeriodSet.has(p.id) && (!p.slug || !deletedPeriodSet.has(p.slug)))
+          .map((p) => {
+            const overrideStatus = revealStatusMap[p.id]
+            if (overrideStatus === 'LOCKED' || overrideStatus === 'UNLOCKED') {
+              return { ...p, winner_reveal_status: overrideStatus, publish_champions: overrideStatus === 'UNLOCKED' }
+            }
+            return p
+          })
         if (localPeriods.length > 0) {
+          localStorage.setItem(PERIODS_STORAGE_KEY, JSON.stringify(localPeriods))
+          window.dispatchEvent(new CustomEvent('ogsoreg_periods_updated'))
           this.uploadPeriodsToCloud(localPeriods).catch(() => { })
         }
       }
@@ -770,7 +817,7 @@ class ParticipantPeriodService {
     if (!isSupabaseConfigured() || !cloudCircuitBreaker.canExecuteQuery() || periods.length === 0) return
     try {
       await cloudSyncService.saveCloudSetting('competition_periods', periods)
-      const rows = periods.map((p) => ({
+      const baseRows = periods.map((p) => ({
         id: p.id,
         name: p.name,
         slug: p.slug,
@@ -780,16 +827,23 @@ class ParticipantPeriodService {
         start_date: p.start_date ? new Date(p.start_date).toISOString() : null,
         end_date: p.end_date ? new Date(p.end_date).toISOString() : null,
         is_published: p.is_published !== undefined ? p.is_published : true,
-        publish_finalists: p.publish_finalists !== undefined ? p.publish_finalists : true,
-        publish_champions: p.winner_reveal_status === 'UNLOCKED',
-        winner_reveal_status: p.winner_reveal_status || 'LOCKED',
         total_winners: p.total_winners || 0,
         total_participants: p.total_participants || 0,
         updated_at: new Date().toISOString(),
       }))
-      const { error } = await supabase.from('competition_periods').upsert(rows)
-      if (error && cloudCircuitBreaker.isQuotaRestrictionError(error)) {
-        cloudCircuitBreaker.recordError(error)
+      const extendedRows = baseRows.map((row, idx) => ({
+        ...row,
+        publish_finalists: periods[idx].publish_finalists !== undefined ? periods[idx].publish_finalists : true,
+        publish_champions: periods[idx].winner_reveal_status === 'UNLOCKED',
+        winner_reveal_status: periods[idx].winner_reveal_status || 'LOCKED',
+      }))
+      const { error } = await supabase.from('competition_periods').upsert(extendedRows)
+      if (error) {
+        if (cloudCircuitBreaker.isQuotaRestrictionError(error)) {
+          cloudCircuitBreaker.recordError(error)
+        } else if (error.message && error.message.includes('schema cache')) {
+          await supabase.from('competition_periods').upsert(baseRows)
+        }
       }
     } catch (err) {
       if (cloudCircuitBreaker.isQuotaRestrictionError(err)) {
@@ -945,7 +999,7 @@ class ParticipantPeriodService {
     // Persist to Cloud
     cloudSyncService.saveCloudSetting('competition_periods', sorted)
     if (isSupabaseConfigured() && cloudCircuitBreaker.canExecuteQuery()) {
-      const pRow = {
+      const baseRow = {
         id: saved.id,
         name: saved.name,
         slug: saved.slug,
@@ -955,17 +1009,25 @@ class ParticipantPeriodService {
         start_date: saved.start_date ? new Date(saved.start_date).toISOString() : null,
         end_date: saved.end_date ? new Date(saved.end_date).toISOString() : null,
         is_published: saved.is_published !== undefined ? saved.is_published : true,
-        publish_finalists: saved.publish_finalists !== undefined ? saved.publish_finalists : true,
-        publish_champions: saved.winner_reveal_status === 'UNLOCKED',
-        winner_reveal_status: saved.winner_reveal_status || 'LOCKED',
         total_winners: saved.total_winners || 0,
         total_participants: saved.total_participants || 0,
         updated_at: new Date().toISOString(),
       }
-      supabase.from('competition_periods').upsert(pRow).then(({ error }) => {
+      const extendedRow = {
+        ...baseRow,
+        publish_finalists: saved.publish_finalists !== undefined ? saved.publish_finalists : true,
+        publish_champions: saved.winner_reveal_status === 'UNLOCKED',
+        winner_reveal_status: saved.winner_reveal_status || 'LOCKED',
+      }
+      supabase.from('competition_periods').upsert(extendedRow).then(({ error }) => {
         if (error) {
-          if (cloudCircuitBreaker.isQuotaRestrictionError(error)) cloudCircuitBreaker.recordError(error)
-          console.warn('[ParticipantPeriodService] Direct period upsert warning:', error.message)
+          if (cloudCircuitBreaker.isQuotaRestrictionError(error)) {
+            cloudCircuitBreaker.recordError(error)
+          } else if (error.message && error.message.includes('schema cache')) {
+            supabase.from('competition_periods').upsert(baseRow).then(() => {})
+          } else {
+            console.warn('[ParticipantPeriodService] Direct period upsert warning:', error.message)
+          }
         }
       })
     }

@@ -34,6 +34,10 @@ export const PublicWinnerRevealSection: React.FC = () => {
   }
 
   useEffect(() => {
+    participantPeriodService.syncFromCloud(true).catch(() => {})
+  }, [])
+
+  useEffect(() => {
     if (!selectedPeriodId) return
     loadWinners(selectedPeriodId).catch(() => {})
   }, [selectedPeriodId])

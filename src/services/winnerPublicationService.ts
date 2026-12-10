@@ -1,5 +1,6 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase'
 import { cloudCircuitBreaker } from './supabase/cloudCircuitBreaker'
+import { cloudSyncService } from './supabase/cloudSyncService'
 import {
   participantPeriodService,
   getAwardRank,
@@ -130,7 +131,7 @@ class WinnerPublicationService {
       }
     }
 
-    // 3. Update local period state and emit events
+    // 3. Update local period state, sync reveal status map to cloud, and emit events
     participantPeriodService.savePeriod({
       ...period,
       winner_reveal_status: newStatus,
@@ -140,6 +141,23 @@ class WinnerPublicationService {
       winner_locked_at: newStatus === 'LOCKED' ? now : period.winner_locked_at,
       winner_locked_by: newStatus === 'LOCKED' ? actorProfile.username : period.winner_locked_by,
     })
+
+    // Sync per-period reveal status map across all devices (safe metadata only, never winner names)
+    if (isSupabaseConfigured() && cloudCircuitBreaker.canExecuteQuery()) {
+      try {
+        const existingMap = await cloudSyncService.getCloudSetting<Record<string, WinnerRevealStatus>>(
+          'winner_reveal_statuses',
+          {}
+        )
+        const nextMap: Record<string, WinnerRevealStatus> = {
+          ...(existingMap && typeof existingMap === 'object' ? existingMap : {}),
+          [periodId]: newStatus,
+        }
+        await cloudSyncService.saveCloudSetting('winner_reveal_statuses', nextMap)
+      } catch {
+        // Non-blocking
+      }
+    }
 
     const auditEntry: WinnerPublicationAuditLog = {
       id: serverAuditId || `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -223,14 +241,22 @@ class WinnerPublicationService {
     // Verify authoritative status from Supabase when configured
     if (isSupabaseConfigured() && cloudCircuitBreaker.canExecuteQuery()) {
       try {
-        const { data: periodRow, error } = await supabase
-          .from('competition_periods')
-          .select('id, winner_reveal_status')
-          .eq('id', periodId)
-          .maybeSingle()
+        const [{ data: periodRow, error }, cloudStatuses] = await Promise.all([
+          supabase
+            .from('competition_periods')
+            .select('id, winner_reveal_status')
+            .eq('id', periodId)
+            .maybeSingle(),
+          cloudSyncService.getCloudSetting<Record<string, WinnerRevealStatus>>(
+            'winner_reveal_statuses',
+            {}
+          ),
+        ])
 
-        if (!error && periodRow) {
-          revealStatus = periodRow.winner_reveal_status === 'UNLOCKED' ? 'UNLOCKED' : 'LOCKED'
+        if (cloudStatuses && (cloudStatuses[periodId] === 'UNLOCKED' || cloudStatuses[periodId] === 'LOCKED')) {
+          revealStatus = cloudStatuses[periodId]
+        } else if (!error && periodRow && (periodRow.winner_reveal_status === 'UNLOCKED' || periodRow.winner_reveal_status === 'LOCKED')) {
+          revealStatus = periodRow.winner_reveal_status
         }
       } catch {
         // Keep local status on transient network failure
@@ -245,7 +271,7 @@ class WinnerPublicationService {
       }
     }
 
-    // Fetch via public-safe RPC when Supabase is configured
+    // Fetch via public-safe RPC (or direct RLS-protected table query) when Supabase is configured
     if (isSupabaseConfigured() && cloudCircuitBreaker.canExecuteQuery()) {
       try {
         const { data: rpcWinners, error } = await supabase.rpc('get_public_period_winners', {
@@ -274,7 +300,55 @@ class WinnerPublicationService {
           }
         }
       } catch {
-        // Fallback below for offline/preview mode
+        // Fallback below
+      }
+
+      // Direct table fallback (for unlocked periods across all devices)
+      try {
+        const periodObj = participantPeriodService.getPeriodById(periodId)
+        const allowedPeriodIds = new Set<string>([periodId])
+        if (periodId.startsWith('period-')) {
+          allowedPeriodIds.add(periodId.replace('period-', ''))
+        } else {
+          allowedPeriodIds.add(`period-${periodId}`)
+        }
+        if (periodObj?.slug) allowedPeriodIds.add(periodObj.slug)
+
+        const { data: dbWinners, error: dbErr } = await supabase
+          .from('competition_winners')
+          .select('*')
+          .in('period_id', Array.from(allowedPeriodIds))
+
+        if (!dbErr && Array.isArray(dbWinners) && dbWinners.length > 0) {
+          const mapped: PeriodWinner[] = dbWinners
+            .filter((w: { award?: string }) => isChampionAward(w.award))
+            .map((w: any) => {
+              let extra: any = {}
+              try {
+                extra = w.notes ? JSON.parse(w.notes) : {}
+              } catch { }
+              return {
+                id: w.id,
+                period_id: w.period_id,
+                student_name: w.student_name,
+                nisn_username: '', // Sanitized for public
+                campus: w.campus,
+                jenjang: extra.jenjang || undefined,
+                award: w.award,
+                category: w.category,
+                score: w.score !== null && w.score !== undefined ? Number(w.score) : undefined,
+                created_at: w.created_at,
+              }
+            })
+            .sort((a, b) => getAwardRank(a.award) - getAwardRank(b.award))
+
+          return {
+            status: 'UNLOCKED',
+            winners: mapped,
+          }
+        }
+      } catch {
+        // Fallback below
       }
     }
 
