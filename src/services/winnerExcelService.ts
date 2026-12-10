@@ -362,7 +362,12 @@ export async function parseWinnerExcelFile(file: File): Promise<StagedWinnerRow[
       jenjang: normalizeJenjangInput(jenjang),
       category: normalizeCategoryName(category),
       award: normalizeAwardInput(award),
-      score: scoreRaw !== '' ? Number(scoreRaw) || scoreRaw : '',
+      score:
+        scoreRaw !== '' && scoreRaw !== undefined && scoreRaw !== null
+          ? Number.isFinite(Number(scoreRaw))
+            ? Number(scoreRaw)
+            : scoreRaw
+          : '',
     })
   })
 
@@ -422,11 +427,11 @@ export function validateWinnerRows(
       status = 'ERROR'
     }
 
-    // 6. Nilai (Optional, but if filled must be numeric 0 - 100)
+    // 6. Nilai (Optional, supports negative/zero/positive numeric scores)
     if (row.score !== '' && row.score !== undefined && row.score !== null) {
       const num = Number(row.score)
-      if (isNaN(num) || num < 0 || num > 100) {
-        errors.score = 'Nilai harus berupa angka antara 0 s.d 100.'
+      if (!Number.isFinite(num)) {
+        errors.score = 'Nilai harus berupa angka yang valid (boleh bernilai negatif, nol, atau positif).'
         if (status !== 'ERROR') status = 'ERROR'
       }
     }
