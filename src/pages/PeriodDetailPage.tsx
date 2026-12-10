@@ -330,28 +330,33 @@ export const PeriodDetailPage: React.FC = () => {
     return nameA.localeCompare(nameB)
   })
 
-  // Group sorted winners by category (Bidang Lomba)
+  // Group sorted winners by category (Bidang Lomba for <=2025, Jenjang for >=2026)
   const groupedWinners = useMemo(() => {
     const groups: Record<string, PeriodWinner[]> = {}
 
-    // In legacy periods (<= 2025), order categories by LEGACY_LOMBA_OPTIONS first
     if (isLegacyPeriod) {
       LEGACY_LOMBA_OPTIONS.forEach((opt) => {
         groups[opt] = []
       })
+    } else {
+      ;['Jenjang 1', 'Jenjang 2', 'Jenjang 3', 'Jenjang 4', 'Jenjang 5'].forEach((j) => {
+        groups[j] = []
+      })
     }
 
-    (sortedWinners || []).forEach((w) => {
+    ;(sortedWinners || []).forEach((w) => {
       if (!w) return
-      const cat = normalizeCategoryName(w.category)
-      if (!groups[cat]) {
-        groups[cat] = []
+      const key = isLegacyPeriod
+        ? normalizeCategoryName(w.category)
+        : (w.jenjang && w.jenjang.trim()) || 'Jenjang Lainnya'
+      if (!groups[key]) {
+        groups[key] = []
       }
-      groups[cat].push(w)
+      groups[key].push(w)
     })
 
-    // Filter by lombaFilter if selected
-    if (lombaFilter !== 'all') {
+    // Filter by lombaFilter if selected (legacy periods)
+    if (isLegacyPeriod && lombaFilter !== 'all') {
       const filteredGroups: Record<string, PeriodWinner[]> = {}
       for (const [key, list] of Object.entries(groups)) {
         if (key.toLowerCase().includes(lombaFilter.toLowerCase())) {
@@ -361,7 +366,7 @@ export const PeriodDetailPage: React.FC = () => {
       return filteredGroups
     }
 
-    // Only keep non-empty groups if not actively searching
+    // Only keep non-empty groups
     const result: Record<string, PeriodWinner[]> = {}
     for (const [key, list] of Object.entries(groups)) {
       if (list && list.length > 0) {
@@ -498,15 +503,16 @@ export const PeriodDetailPage: React.FC = () => {
     }
 
     const targetPeriodId = winnerPeriodId || period.id
+    const targetIsLegacy = isPeriodLegacyYear(targetPeriodId)
     participantPeriodService.saveWinner({
       id: editingWinner ? editingWinner.id : undefined,
       period_id: targetPeriodId,
       student_name: winnerName.trim(),
       nisn_username: winnerNisn.trim() || winnerName.toLowerCase().replace(/\s+/g, ''),
       campus: effectiveCampus,
-      jenjang: isPeriodLegacyYear(targetPeriodId) ? undefined : (winnerJenjang as StudentJenjang),
+      jenjang: targetIsLegacy ? undefined : (winnerJenjang as StudentJenjang),
       award: winnerAward,
-      category: winnerCategory,
+      category: targetIsLegacy ? winnerCategory : (winnerJenjang || 'Jenjang 1'),
       score: winnerScore !== '' ? Number(winnerScore) : undefined,
     })
     participantPeriodService.uploadWinnersToCloud(participantPeriodService.getWinners()).catch(() => {})
@@ -1296,7 +1302,7 @@ export const PeriodDetailPage: React.FC = () => {
                       <th className="py-3 px-3">Kampus</th>
                       {!isLegacyPeriod && <th className="py-3 px-3">Jenjang</th>}
                       <th className="py-3 px-3">Penghargaan / Juara</th>
-                      <th className="py-3 px-3">Bidang Lomba</th>
+                      {isLegacyPeriod && <th className="py-3 px-3">Bidang Lomba</th>}
                       <th className="py-3 px-3">Nilai</th>
                       {canAddWinner && <th className="py-3 px-3 text-right">Aksi</th>}
                     </tr>
@@ -1341,17 +1347,13 @@ export const PeriodDetailPage: React.FC = () => {
                               <span>{w.award}</span>
                             </span>
                           </td>
-                          <td className="py-3 px-3 text-slate-700 font-medium">
-                            <span
-                              className={
-                                isLegacyPeriod
-                                  ? 'px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-800 font-semibold text-[11px] border border-emerald-200 inline-block'
-                                  : ''
-                              }
-                            >
-                              {w.category}
-                            </span>
-                          </td>
+                          {isLegacyPeriod && (
+                            <td className="py-3 px-3 text-slate-700 font-medium">
+                              <span className="px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-800 font-semibold text-[11px] border border-emerald-200 inline-block">
+                                {w.category}
+                              </span>
+                            </td>
+                          )}
                           <td className="py-3 px-3 font-mono font-bold text-emerald-700">{w.score ?? '-'}</td>
                           {canAddWinner && (
                             <td className="py-3 px-3 text-right space-x-1">
@@ -1916,16 +1918,14 @@ export const PeriodDetailPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="font-semibold text-slate-700 flex items-center justify-between">
-                  <span>Bidang Lomba</span>
-                  {isLegacyPeriod && (
+              {isPeriodLegacyYear(winnerPeriodId || period.id) && (
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700 flex items-center justify-between">
+                    <span>Bidang Lomba</span>
                     <span className="text-[10px] text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
                       Pilihan Dropdown Resmi
                     </span>
-                  )}
-                </label>
-                {isLegacyPeriod ? (
+                  </label>
                   <select
                     value={winnerCategory}
                     onChange={(e) => setWinnerCategory(e.target.value)}
@@ -1940,17 +1940,8 @@ export const PeriodDetailPage: React.FC = () => {
                       <option value={winnerCategory}>{winnerCategory}</option>
                     )}
                   </select>
-                ) : (
-                  <input
-                    type="text"
-                    required
-                    value={winnerCategory}
-                    onChange={(e) => setWinnerCategory(e.target.value)}
-                    placeholder="Matematika Terpadu"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
-                  />
-                )}
-              </div>
+                </div>
+              )}
 
               <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
                 <Button

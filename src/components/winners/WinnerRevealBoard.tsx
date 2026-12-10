@@ -45,23 +45,32 @@ export const WinnerRevealBoard: React.FC<WinnerRevealBoardProps> = ({
   isPreview = false,
   variant = 'dark',
 }) => {
-  const [selectedCategory, setSelectedCategory] = useState<string>('all')
+  const [selectedFilter, setSelectedFilter] = useState<string>('all')
   const [searchQuery, setSearchQuery] = useState('')
 
+  const isLegacyPeriod = Number(periodYear) <= 2025
   const isLocked = revealStatus !== 'UNLOCKED' && !isPreview
 
-  const categories = useMemo(() => {
+  const filterOptions = useMemo(() => {
     const set = new Set<string>()
     winners.forEach((w) => {
-      if (w.category) set.add(normalizeCategoryName(w.category))
+      if (isLegacyPeriod) {
+        if (w.category) set.add(normalizeCategoryName(w.category))
+      } else {
+        if (w.jenjang) set.add(w.jenjang)
+      }
     })
     return Array.from(set).sort((a, b) => a.localeCompare(b))
-  }, [winners])
+  }, [winners, isLegacyPeriod])
 
   const filteredWinners = useMemo(() => {
     return winners.filter((w) => {
-      if (selectedCategory !== 'all') {
-        if (normalizeCategoryName(w.category) !== selectedCategory) return false
+      if (selectedFilter !== 'all') {
+        if (isLegacyPeriod) {
+          if (normalizeCategoryName(w.category) !== selectedFilter) return false
+        } else {
+          if (w.jenjang !== selectedFilter) return false
+        }
       }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim()
@@ -69,12 +78,13 @@ export const WinnerRevealBoard: React.FC<WinnerRevealBoardProps> = ({
           w.student_name.toLowerCase().includes(q) ||
           w.campus.toLowerCase().includes(q) ||
           w.award.toLowerCase().includes(q) ||
-          normalizeCategoryName(w.category).toLowerCase().includes(q)
+          (w.jenjang && w.jenjang.toLowerCase().includes(q)) ||
+          (isLegacyPeriod && normalizeCategoryName(w.category).toLowerCase().includes(q))
         )
       }
       return true
     })
-  }, [winners, selectedCategory, searchQuery])
+  }, [winners, selectedFilter, searchQuery, isLegacyPeriod])
 
   const groupedTiers = useMemo(() => {
     const gold: PeriodWinner[] = []
@@ -183,7 +193,11 @@ export const WinnerRevealBoard: React.FC<WinnerRevealBoardProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Cari nama pemenang, kampus, atau bidang lomba..."
+            placeholder={
+              isLegacyPeriod
+                ? 'Cari nama pemenang, kampus, atau bidang lomba...'
+                : 'Cari nama pemenang, kampus, atau jenjang...'
+            }
             className={cn(
               'w-full pl-10 pr-4 py-2 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500',
               isDark
@@ -196,8 +210,8 @@ export const WinnerRevealBoard: React.FC<WinnerRevealBoardProps> = ({
         <div className="flex items-center gap-2">
           <Layers className={cn('w-4 h-4 shrink-0', isDark ? 'text-[#DCC78F]' : 'text-[#166534]')} />
           <select
-            value={selectedCategory}
-            onChange={(e) => setSelectedCategory(e.target.value)}
+            value={selectedFilter}
+            onChange={(e) => setSelectedFilter(e.target.value)}
             className={cn(
               'px-3 py-2 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer',
               isDark
@@ -205,10 +219,14 @@ export const WinnerRevealBoard: React.FC<WinnerRevealBoardProps> = ({
                 : 'bg-slate-50 border border-slate-200 text-slate-800'
             )}
           >
-            <option value="all">Semua Bidang Lomba ({winners.length})</option>
-            {categories.map((cat) => (
-              <option key={cat} value={cat}>
-                {cat}
+            <option value="all">
+              {isLegacyPeriod
+                ? `Semua Bidang Lomba (${winners.length})`
+                : `Semua Jenjang (${winners.length})`}
+            </option>
+            {filterOptions.map((opt) => (
+              <option key={opt} value={opt}>
+                {opt}
               </option>
             ))}
           </select>
@@ -255,7 +273,7 @@ export const WinnerRevealBoard: React.FC<WinnerRevealBoardProps> = ({
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {groupedTiers.gold.map((w) => (
-                    <WinnerCard key={w.id} winner={w} tier="gold" isDark={isDark} />
+                    <WinnerCard key={w.id} winner={w} tier="gold" isDark={isDark} isLegacyPeriod={isLegacyPeriod} />
                   ))}
                 </div>
               </div>
@@ -273,7 +291,7 @@ export const WinnerRevealBoard: React.FC<WinnerRevealBoardProps> = ({
                     </div>
                     <div className="grid grid-cols-1 gap-3">
                       {groupedTiers.silver.map((w) => (
-                        <WinnerCard key={w.id} winner={w} tier="silver" isDark={isDark} />
+                        <WinnerCard key={w.id} winner={w} tier="silver" isDark={isDark} isLegacyPeriod={isLegacyPeriod} />
                       ))}
                     </div>
                   </div>
@@ -288,7 +306,7 @@ export const WinnerRevealBoard: React.FC<WinnerRevealBoardProps> = ({
                     </div>
                     <div className="grid grid-cols-1 gap-3">
                       {groupedTiers.bronze.map((w) => (
-                        <WinnerCard key={w.id} winner={w} tier="bronze" isDark={isDark} />
+                        <WinnerCard key={w.id} winner={w} tier="bronze" isDark={isDark} isLegacyPeriod={isLegacyPeriod} />
                       ))}
                     </div>
                   </div>
@@ -332,7 +350,7 @@ export const WinnerRevealBoard: React.FC<WinnerRevealBoardProps> = ({
                 ) : (
                   <div className="space-y-2.5">
                     {groupedTiers.harapan1.map((w) => (
-                      <WinnerCard key={w.id} winner={w} tier="harapan1" isDark={isDark} compact />
+                      <WinnerCard key={w.id} winner={w} tier="harapan1" isDark={isDark} isLegacyPeriod={isLegacyPeriod} compact />
                     ))}
                   </div>
                 )}
@@ -368,7 +386,7 @@ export const WinnerRevealBoard: React.FC<WinnerRevealBoardProps> = ({
                 ) : (
                   <div className="space-y-2.5">
                     {groupedTiers.harapan2.map((w) => (
-                      <WinnerCard key={w.id} winner={w} tier="harapan2" isDark={isDark} compact />
+                      <WinnerCard key={w.id} winner={w} tier="harapan2" isDark={isDark} isLegacyPeriod={isLegacyPeriod} compact />
                     ))}
                   </div>
                 )}
@@ -385,10 +403,11 @@ interface WinnerCardProps {
   winner: PeriodWinner
   tier: 'gold' | 'silver' | 'bronze' | 'harapan1' | 'harapan2'
   isDark: boolean
+  isLegacyPeriod: boolean
   compact?: boolean
 }
 
-const WinnerCard: React.FC<WinnerCardProps> = ({ winner, tier, isDark, compact = false }) => {
+const WinnerCard: React.FC<WinnerCardProps> = ({ winner, tier, isDark, isLegacyPeriod, compact = false }) => {
   const tierStyles = {
     gold: isDark
       ? 'border-amber-400/60 bg-gradient-to-br from-amber-950/60 via-[#102C25] to-[#0C241B] shadow-lg shadow-amber-500/10'
@@ -418,14 +437,16 @@ const WinnerCard: React.FC<WinnerCardProps> = ({ winner, tier, isDark, compact =
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span
-              className={cn(
-                'text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full',
-                isDark ? 'bg-emerald-900/80 text-emerald-200' : 'bg-emerald-100 text-[#166534]'
-              )}
-            >
-              {normalizeCategoryName(winner.category)}
-            </span>
+            {isLegacyPeriod && (
+              <span
+                className={cn(
+                  'text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full',
+                  isDark ? 'bg-emerald-900/80 text-emerald-200' : 'bg-emerald-100 text-[#166534]'
+                )}
+              >
+                {normalizeCategoryName(winner.category)}
+              </span>
+            )}
             {winner.jenjang && (
               <span
                 className={cn(
