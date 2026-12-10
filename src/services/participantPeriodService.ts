@@ -586,6 +586,18 @@ class ParticipantPeriodService {
         const localPeriods = this.getPeriods().filter((p) => !deletedPeriodSet.has(p.id) && (!p.slug || !deletedPeriodSet.has(p.slug)))
         const localById = new Map(localPeriods.map((lp) => [lp.id, lp]))
         cloudPeriods = cloudPeriods.map((p) => {
+          const localMatch = localById.get(p.id)
+          const localIsNewer =
+            localMatch &&
+            new Date(localMatch.updated_at || 0).getTime() > new Date(p.updated_at || 0).getTime()
+          if (localIsNewer && localMatch?.winner_reveal_status) {
+            return {
+              ...p,
+              winner_reveal_status: localMatch.winner_reveal_status,
+              publish_champions: localMatch.winner_reveal_status === 'UNLOCKED',
+              updated_at: localMatch.updated_at,
+            }
+          }
           const overrideStatus = revealStatusMap[p.id]
           if (overrideStatus === 'LOCKED' || overrideStatus === 'UNLOCKED') {
             return {
@@ -594,7 +606,6 @@ class ParticipantPeriodService {
               publish_champions: overrideStatus === 'UNLOCKED',
             }
           }
-          const localMatch = localById.get(p.id)
           if (
             localMatch &&
             !p.winner_reveal_status &&
@@ -646,10 +657,23 @@ class ParticipantPeriodService {
 
       let cloudWinners: PeriodWinner[] | null = null
       let isAuthenticatedSession = false
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        try {
+          const rawProfile = window.sessionStorage.getItem('ogsoreg_active_session_profile_v2')
+          if (rawProfile) {
+            const parsedProfile = JSON.parse(rawProfile)
+            if (parsedProfile && (parsedProfile.role === 'super_admin' || parsedProfile.role === 'campus_admin')) {
+              isAuthenticatedSession = true
+            }
+          }
+        } catch { }
+      }
       if (isSupabaseConfigured()) {
         try {
           const { data: sessionData } = await supabase.auth.getSession()
-          isAuthenticatedSession = Boolean(sessionData?.session?.user)
+          if (sessionData?.session?.user) {
+            isAuthenticatedSession = true
+          }
         } catch { }
 
         try {
@@ -680,11 +704,14 @@ class ParticipantPeriodService {
 
       // Security: Only read legacy app_settings winners for UNLOCKED periods (or when authenticated).
       // This restores Season 1-4 winners while keeping the newest LOCKED season completely private.
-      const unlockedPeriodIds = new Set(
-        this.getPeriods()
-          .filter((p) => p.winner_reveal_status === 'UNLOCKED')
-          .map((p) => p.id)
-      )
+      const unlockedPeriodIds = new Set<string>()
+      this.getPeriods()
+        .filter((p) => p.winner_reveal_status === 'UNLOCKED')
+        .forEach((p) => {
+          unlockedPeriodIds.add(p.id)
+          if (p.slug) unlockedPeriodIds.add(p.slug)
+          if (p.id.startsWith('period-')) unlockedPeriodIds.add(p.id.replace('period-', ''))
+        })
 
       try {
         const appSettingsWinners = await cloudSyncService.getCloudSetting<PeriodWinner[] | null>('competition_winners', null)

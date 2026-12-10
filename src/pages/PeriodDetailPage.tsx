@@ -244,6 +244,12 @@ export const PeriodDetailPage: React.FC = () => {
       return
     }
 
+    if (targetStatus === 'UNLOCKED') {
+      participantPeriodService
+        .uploadWinnersToCloud(participantPeriodService.getWinners())
+        .catch(() => {})
+    }
+
     setPubFeedback({
       type: 'success',
       msg:
