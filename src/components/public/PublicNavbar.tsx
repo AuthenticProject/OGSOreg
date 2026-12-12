@@ -252,9 +252,9 @@ export const PublicNavbar: React.FC = () => {
                   >
                     <Trophy className="w-5 h-5 text-[#D5C49A] mt-0.5 shrink-0" />
                     <div className="space-y-0.5">
-                      <div className="font-bold text-sm text-[#D5C49A]">Daftar Finalis Resmi</div>
+                      <div className="font-bold text-sm text-[#D5C49A]">SK Pemenang OGSO 2026</div>
                       <div className="text-[11px] text-emerald-300/80 leading-snug">
-                        Pengumuman 101 finalis OGSO 2026
+                        Surat Keputusan Resmi Pemenang OGSO 2026
                       </div>
                     </div>
                   </NavLink>
@@ -499,7 +499,7 @@ export const PublicNavbar: React.FC = () => {
                 }
               >
                 <Trophy className="w-4 h-4 text-amber-400" />
-                <span>Daftar Finalis 2026</span>
+                <span>SK Pemenang 2026</span>
               </NavLink>
 
               <NavLink

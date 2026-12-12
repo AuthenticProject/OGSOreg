@@ -30,7 +30,7 @@ import { hallOfFameService } from '../../services/hallOfFameService'
 import { materiService } from '../../services/materiService'
 import { PhotoMarqueeGallery } from '../../components/public/PhotoMarqueeGallery'
 import { MonthlyCalendarView } from '../../components/calendar/MonthlyCalendarView'
-import { OfficialFinalistsTable } from '../../components/public/OfficialFinalistsTable'
+import { OfficialWinnerDecreeSection } from '../../components/public/OfficialWinnerDecreeSection'
 import { PublicWinnerRevealSection } from '../../components/public/PublicWinnerRevealSection'
 import { ScrollReveal } from '../../components/ui/ScrollReveal'
 import { ScrollToTopButton } from '../../components/ui/ScrollToTopButton'
@@ -1037,9 +1037,9 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* ========================================================================= */}
-      {/* SECTION 06.2 — OFFICIAL FINALISTS ANNOUNCEMENT (INDEX 1 HTML DATASET) */}
+      {/* SECTION 06.2 — SURAT KEPUTUSAN PEMENANG OGSO 2026 (PDF RESMI)             */}
       {/* ========================================================================= */}
-      <OfficialFinalistsTable />
+      <OfficialWinnerDecreeSection />
 
       {/* ========================================================================= */}
       {/* SECTION 06.3 — OFFICIAL WINNER REVEAL (LOCKED / UNLOCKED PER PERIOD)     */}

@@ -1212,12 +1212,30 @@ class ParticipantPeriodService {
     this.ensureWinnersMigrated()
 
     const list = this.getWinners() // gets all winners across all periods
-    const id = winner.id || `win-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`
     const now = new Date().toISOString()
     const normalizedCategory = normalizeCategoryName(winner.category)
     const isLegacy = isPeriodLegacyYear(winner.period_id)
     const sanitizedJenjang = isLegacy ? undefined : winner.jenjang
 
+    // Deduplicate by (period_id, student_name, campus, jenjang/category) when id is not explicitly provided
+    let resolvedId = winner.id
+    if (!resolvedId) {
+      const normName = (winner.student_name || '').toLowerCase().trim()
+      const normCampus = (winner.campus || '').toLowerCase().trim()
+      const normScope = (isLegacy ? normalizedCategory : (sanitizedJenjang || '')).toLowerCase().trim()
+      const duplicateMatch = list.find(
+        (w) =>
+          w.period_id === winner.period_id &&
+          (w.student_name || '').toLowerCase().trim() === normName &&
+          (w.campus || '').toLowerCase().trim() === normCampus &&
+          ((isLegacy ? normalizeCategoryName(w.category) : (w.jenjang || '')).toLowerCase().trim() === normScope)
+      )
+      if (duplicateMatch) {
+        resolvedId = duplicateMatch.id
+      }
+    }
+
+    const id = resolvedId || `win-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`
     const existingIdx = list.findIndex((w) => w.id === id)
     let saved: PeriodWinner
 
